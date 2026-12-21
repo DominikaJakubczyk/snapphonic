@@ -4,6 +4,10 @@
 <h1 align="center">Snapphonic Studio</h1>
 <p align="center">Play music with the motors of your Snapmaker U1.</p>
 
+## Install
+
+Open [Releases](https://github.com/DominikaJakubczyk/snapphonic/releases/latest) on the right side of this page and download the installer for Windows, Linux, macOS or Android.
+
 ## Pick a melody
 
 Choose a built-in song or one of your own. Set a tune for a finished print or a print error. Pick the whole song or just your favorite part.

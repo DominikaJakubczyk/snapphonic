@@ -10,7 +10,7 @@ from prototype.waveform import MUSIC_CENTER as CENTER, note_waveform
 MOTION_LOCK = threading.Lock()
 
 MOONRAKER = 'http://127.0.0.1:7125'
-SHAPER_VERSION = '1.0.4'
+SHAPER_VERSION = '1.0.5'
 HEATERS = ('heater_bed', 'extruder', 'extruder1', 'extruder2', 'extruder3')
 
 

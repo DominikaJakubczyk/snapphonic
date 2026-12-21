@@ -239,8 +239,18 @@ pub async fn play(app: tauri::AppHandle, ip: String, serial: Option<String>, son
         "music_play".into(), Some(payload)).await
 }
 
+pub async fn moments(app: tauri::AppHandle, ip: String, serial: Option<String>, settings: Option<serde_json::Value>) -> Result<serde_json::Value, String> {
+    let payload = settings.map(|s| serde_json::to_vec(&s)).transpose().map_err(|_| "moments.saveFailed")?;
+    if payload.as_ref().is_some_and(|p| p.len() > 2_000_000) {
+        return Err("moments.saveFailed".into());
+    }
+    manage_inner(app, ip, serial,
+        SshCredentials { use_default: true, username: None, password: None },
+        "moments".into(), payload).await
+}
+
 async fn manage_inner(app: tauri::AppHandle, ip: String, serial: Option<String>, credentials: SshCredentials, action: String, payload: Option<Vec<u8>>) -> Result<serde_json::Value, String> {
-    if !["inspect", "install", "uninstall", "start", "restart", "calibration", "calibration_start", "calibration_resume", "calibration_stop", "calibration_ping", "session_start", "session_ping", "session_stop", "session_status", "music_play", "music_status", "music_stop", "acoustic"].contains(&action.as_str()) {
+    if !["inspect", "install", "uninstall", "start", "restart", "calibration", "calibration_start", "calibration_resume", "calibration_stop", "calibration_ping", "session_start", "session_ping", "session_stop", "session_status", "music_play", "music_status", "music_stop", "acoustic", "moments"].contains(&action.as_str()) {
         return Err("ssh.action".into());
     }
     let printer = tokio::task::spawn_blocking(move || verify_device(&ip, serial.as_deref()))
@@ -287,7 +297,7 @@ async fn manage_inner(app: tauri::AppHandle, ip: String, serial: Option<String>,
         while let Some(message) = channel.wait().await {
             match message {
                 ChannelMsg::Data { data } => {
-                    if output.len() + data.len() > 65536 {
+                    if output.len() + data.len() > (if action == "moments" { 2_100_000 } else { 65536 }) {
                         return Err("ssh.response".to_string());
                     }
                     output.extend_from_slice(&data);

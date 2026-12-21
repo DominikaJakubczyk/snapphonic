@@ -215,7 +215,7 @@ class AuditionPlayer(MotorPlayer):
                 if not external_idle():
                     raise RuntimeError('Inne odtwarzanie lub strojenie Snapphonic jest aktywne')
                 shaper_status = self._shaper_status()
-                if not shaper_status.get('supported') or shaper_status.get('version') != '1.0.4':
+                if not shaper_status.get('supported') or shaper_status.get('version') != '1.0.5':
                     raise RuntimeError('Wymagany moduł Input Shapera nie jest zainstalowany')
                 if not shaper_status.get('active'):
                     break

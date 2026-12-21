@@ -518,7 +518,7 @@ def plan(melody, transpose='auto', mode='equal'):
         until = start + duration
     from .manual_map import apply as apply_manual_map
     if volume:
-        apply_manual_map(result, profiles(), volume)
+        apply_manual_map(result, profiles(), volume, loud=melody.get('soundMode') == 'loud')
     ending = melody.get('endBeat', 0)
     if not isinstance(ending, (int, float)) or not math.isfinite(ending) or not 0 <= ending <= 1024:
         raise ValueError('Invalid end of song')

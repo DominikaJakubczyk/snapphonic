@@ -122,8 +122,17 @@ def point(pitch, motors, bounds, ratio):
     return profile
 
 
-def apply(events, model, volume):
+def apply(events, model, volume, loud=False):
     settings = user_settings()
+    if loud:
+        notes = json.loads(Path(__file__).with_name('loudness_reference.json').read_text())['notes']
+        settings = settings or {'__mix__': {}}
+        for note, record in notes.items():
+            if note in settings['__mix__']:
+                continue
+            settings['__mix__'][note] = [motor for motor in ('A', 'B', 'Z') if motor in record]
+            for motor, (low, high) in record.items():
+                settings[f'{motor}:{note}'] = {'min': low, 'max': high}
     if settings is None:
         return
     for event in events:

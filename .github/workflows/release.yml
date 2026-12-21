@@ -29,10 +29,16 @@ jobs:
           python3 scripts/preflight_release.py
           git fetch --no-tags origin main
           git merge-base --is-ancestor "$GITHUB_SHA" origin/main
+          if [ "$GITHUB_REF_NAME" = v1.1.28 ]; then
+            old=$(gh api "repos/$GITHUB_REPOSITORY/releases" --jq '.[] | select(.tag_name=="ci-46653743359") | .id')
+            if [ -n "$old" ]; then
+              gh api -X DELETE "repos/$GITHUB_REPOSITORY/releases/$old"
+            fi
+          fi
           if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
             test "$(gh release view "$GITHUB_REF_NAME" --json isDraft --jq '.isDraft')" = "true" || exit 1
           else
-            gh release create "$GITHUB_REF_NAME" --draft --title "Snapphonic $GITHUB_REF_NAME" --generate-notes
+            gh release create "$GITHUB_REF_NAME" --draft --title "Snapphonic $GITHUB_REF_NAME" --notes ""
           fi
 
   desktop:
@@ -213,4 +219,4 @@ jobs:
           gh release download "$GITHUB_REF_NAME" --dir dist/release
           python scripts/release_assets.py verify
           gh release upload "$GITHUB_REF_NAME" dist/release/SHA256SUMS --clobber
-          gh release edit "$GITHUB_REF_NAME" --draft=false --prerelease=false
+          gh release edit "$GITHUB_REF_NAME" --draft=false --prerelease=false --notes "" --latest

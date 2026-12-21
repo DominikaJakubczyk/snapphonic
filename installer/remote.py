@@ -29,7 +29,7 @@ PLUGIN_CFG = STORAGE / 'config/snapphonic_shaper.cfg'
 LEGACY_PLUGIN_CFG = STORAGE / 'config/bespok3d/klipper/snapphonic_shaper.cfg'
 PLUGIN_CFG_DATA = b'[snapphonic_shaper]\n'
 PLUGIN_INCLUDE = b'\n# snapphonic-managed-v1\n[include snapphonic_shaper.cfg]\n'
-SHAPER_VERSION = '1.0.4'
+SHAPER_VERSION = '1.0.5'
 
 
 def plugin_status():
@@ -506,6 +506,8 @@ def restart_klipper():
                 state = json.load(response)['result']['status']['webhooks']['state']
             if state == 'ready':
                 status = plugin_status()
+                if installed() and status['version'] and status['version'] != SHAPER_VERSION:
+                    raise RuntimeError('Klipper cached the previous module')
                 if installed() and (status['version'] != SHAPER_VERSION or not status['supported']):
                     raise RuntimeError('Klipper restarted but the Snapphonic shaper module is unsupported')
                 report(ok=True, restarted=True, restart_required=False)
@@ -520,12 +522,49 @@ def main():
     if pwd.getpwuid(os.geteuid()).pw_name != 'lava':
         raise RuntimeError('SSH account lava is required')
     action = sys.argv[1]
-    if action not in ('inspect', 'install', 'uninstall', 'start', 'restart', 'calibration', 'calibration_start', 'calibration_resume', 'calibration_stop', 'calibration_ping', 'session_start', 'session_ping', 'session_stop', 'session_status', 'music_play', 'music_status', 'music_stop', 'acoustic'):
+    if action not in ('inspect', 'install', 'uninstall', 'start', 'restart', 'calibration', 'calibration_start', 'calibration_resume', 'calibration_stop', 'calibration_ping', 'session_start', 'session_ping', 'session_stop', 'session_status', 'music_play', 'music_status', 'music_stop', 'acoustic', 'moments'):
         raise RuntimeError('Unknown installer action')
     if not STORAGE.is_dir() or not os.access(STORAGE, os.W_OK | os.X_OK):
         raise RuntimeError('Persistent storage is not available')
     if BASE.is_symlink():
         raise RuntimeError('Unsafe installation directory')
+    if action == 'moments':
+        if not installed():
+            raise RuntimeError('Snapphonic is not installed')
+        path = BASE / 'moments.json'
+        data = sys.stdin.buffer.read(2_000_001)
+        if not data:
+            report(ok=True, settings=json.loads(path.read_bytes())['settings'] if path.is_file() else None)
+            return
+        if len(data) > 2_000_000:
+            raise ValueError('Settings too large')
+        settings = json.loads(data)
+        if settings['mode'] not in ('standard', 'loud'):
+            raise ValueError('Invalid playback mode')
+        os.environ['SNAPPHONIC_DATA_DIR'] = str(BASE / 'projects')
+        sys.dont_write_bytecode = True
+        sys.path.insert(0, str(APP))
+        from snapphonic.engine import plan
+        tracks = {}
+        for key in ('printDone', 'printStopped'):
+            item = settings[key]
+            song = item.pop('play', None)
+            if item.get('on') is True:
+                if not song or not song.get('volume', 100):
+                    raise ValueError('Empty melody')
+                track = plan(dict(song, soundMode=settings['mode']), transpose=0)
+                tracks[key] = track['events']
+        temp = BASE / ('moments-' + uuid.uuid4().hex + '.tmp')
+        try:
+            with temp.open('x') as out:
+                json.dump({'settings': settings, 'tracks': tracks}, out, separators=(',', ':'), ensure_ascii=False, allow_nan=False)
+                out.flush()
+                os.fsync(out.fileno())
+            temp.replace(path)
+        finally:
+            temp.unlink(missing_ok=True)
+        report(ok=True)
+        return
     if action.startswith('music_'):
         if not installed() or owned_server() is None:
             raise RuntimeError('Snapphonic server is not running')
@@ -688,6 +727,7 @@ except (OSError, ValueError, RuntimeError, zipfile.BadZipFile) as error:
         'Unsafe Klipper config path': 'unsafePath',
         'Snapphonic Klipper module is not installed correctly': 'shaperMissing',
         'Klipper restarted but the Snapphonic shaper module is unsupported': 'shaperUnsupported',
+        'Klipper cached the previous module': 'powerCycle',
         'Klipper restart was not confirmed': 'restartFailed',
     }
     report(ok=False, code=codes.get(str(error), 'installFailed'), message=str(error)[:200])

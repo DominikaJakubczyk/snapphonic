@@ -152,6 +152,11 @@ async fn emergency_stop(ip: String, serial: Option<String>) -> Result<(), String
 }
 
 #[tauri::command]
+async fn printer_moments(app: tauri::AppHandle, ip: String, serial: Option<String>, settings: Option<serde_json::Value>) -> Result<serde_json::Value, String> {
+    ssh_install::moments(app, ip, serial, settings).await
+}
+
+#[tauri::command]
 async fn play_song(app: tauri::AppHandle, ip: String, serial: Option<String>, song: serde_json::Value, bed_clear: bool) -> Result<serde_json::Value, String> {
     let address = ip.clone();
     let expected = serial.clone();
@@ -177,7 +182,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             discover_printers, connect_printer, saved_printer, forget_printer,
             printer_status, home_printer, calibration_status, ssh_host_key, ssh_trust_host,
-            ssh_forget_host, ssh_manage, play_song, calibration_control, emergency_stop, system_locale,
+            ssh_forget_host, ssh_manage, printer_moments, play_song, calibration_control, emergency_stop, system_locale,
             release_feed::check_release, release_feed::open_releases,
             share::save_export, share::reveal_export, share::open_discussions
         ])

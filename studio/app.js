@@ -1,7 +1,7 @@
 'use strict';
 
 const $=id=>document.getElementById(id);
-const REQUIRED_U1_VERSION='1.1.27';
+const REQUIRED_U1_VERSION='1.1.28';
 const nativeInvoke=window.__TAURI__?.core?.invoke??null;
 const BACKEND_ERRORS=[['service restart','backend.serviceRestart'],['module is not active','backend.shaper'],['not installed or active','backend.shaper'],
   ['restart klipper','backend.restartKlipper'],
@@ -548,28 +548,78 @@ let homingStartedAt=0;
 let homingResult=null;
 let observedHoming=false;
 let notifyTimer=0;
-let printStatePrinter=null;
-let previousPrintState=null;
 let printerStatusSequence=0;
 const MOMENTS=[{id:'printDone',symbol:'✓'},{id:'printStopped',symbol:'!'}];
-let momentPending=null,momentNodes=[],momentGain=null,momentTimer=0,momentTesting=null,momentToken=0,momentClipOpen=null;
-const momentKey=()=>nativeSelected?'snapphonic.moments.'+(nativeSelected.serial||nativeSelected.ip):null;
+let momentNodes=[],momentGain=null,momentTimer=0,momentToken=0,momentClipOpen=null;
+let momentPrinter=null,momentData=null,momentState='',momentWrites=Promise.resolve();
+const soundMode=()=>momentPrinter===nativeSelected&&momentData?.mode==='loud'?'loud':'standard';
+function showSoundMode(){
+  const mode=soundMode();
+  $('soundMode').disabled=!momentData||momentPrinter!==nativeSelected;
+  $('soundMode').value=mode;
+  $('soundHint').textContent=I18N.t(mode==='loud'?'sound.warning':'sound.hint');
+}
 function momentSettings(){
-  let saved={};
-  const key=momentKey();
-  if(key)try{saved=JSON.parse(localStorage.getItem(key)||'{}')||{};}catch{}
-  return Object.fromEntries(MOMENTS.map(({id})=>{
-    const item=saved[id]||{},clip=item.clip;
-    return [id,{on:item.on===true,song:typeof item.song==='string'?item.song:null,where:item.where==='u1'?'u1':'pc',
-      clip:clip&&Number.isFinite(clip.start)&&Number.isFinite(clip.end)&&clip.start>=0&&clip.end>clip.start?{start:clip.start,end:clip.end}:null}];
-  }));
+  const saved=momentPrinter===nativeSelected&&momentData||{};
+  return Object.fromEntries(MOMENTS.map(({id})=>[id,saved[id]||{on:false,song:null,clip:null}]));
+}
+function momentStatus(state){
+  momentState=state;
+  $('momentSync').textContent=state?I18N.t('moments.'+state):'';
+  $('momentRetry').hidden=state!=='saveFailed'&&state!=='loadFailed';
+  $('momentSync').classList.toggle('missing',!$('momentRetry').hidden);
+}
+async function loadMoments(selected){
+  if(nativeSelected!==selected||!selected||momentPrinter===selected)return;
+  momentPrinter=selected;
+  momentData=null;momentClipOpen=null;
+  momentStatus('loading');renderMoments();showSoundMode();
+  try{
+    await momentWrites;
+    const {settings}=await nativeInvoke('printer_moments',{ip:selected.ip,serial:selected.serial,settings:null});
+    if(nativeSelected!==selected||momentPrinter!==selected)return;
+    const legacy=settings?null:JSON.parse(localStorage.getItem('snapphonic.moments.'+(selected.serial||selected.ip))||'null');
+    const data={mode:settings?.mode==='loud'?'loud':'standard'};
+    for(const {id} of MOMENTS){
+      const item=(settings||legacy)?.[id];
+      data[id]={on:item?.on===true,song:item?.song||null,clip:item?.clip||null,source:item?.source?validateProject(item.source):null};
+    }
+    momentData=data;
+    momentStatus(settings?'saved':'');
+    if(legacy)syncMoments();
+  }catch{if(nativeSelected===selected)momentStatus('loadFailed');}
+  showSoundMode();renderMoments();
+}
+function syncMoments(){
+  const selected=nativeSelected,data=momentData;
+  if(!data||!selected||momentPrinter!==selected)return;
+  momentStatus('saving');
+  momentWrites=momentWrites.then(async()=>{
+    if(data!==momentData||selected!==nativeSelected)return;
+    try{
+      const payload={mode:data.mode};
+      for(const {id} of MOMENTS){
+        const item=data[id],source=item.source||momentSong(item.song)?.project;
+        if(item.on&&!source)throw Error();
+        const play=item.on?momentProject(source,item.clip):null;
+        if(play&&songSeconds(play)>45+1e-6){momentStatus('clipTooLong');return;}
+        payload[id]={...item,source,play};
+      }
+      await nativeInvoke('printer_moments',{ip:selected.ip,serial:selected.serial,settings:payload});
+      if(data===momentData)momentStatus('saved');
+    }catch{if(data===momentData)momentStatus('saveFailed');}
+  });
 }
 function saveMoment(id,change){
-  const key=momentKey();
-  if(!key)return;
-  const all=momentSettings();
-  all[id]={...all[id],...change};
-  try{localStorage.setItem(key,JSON.stringify(all));}catch{notify(I18N.t('moments.saveFailed'));}
+  if(!momentData||momentPrinter!==nativeSelected)return;
+  const item={...momentData[id],...change};
+  if('song' in change||!item.source)item.source=momentSong(item.song)?.project||null;
+  momentData={...momentData,[id]:item};
+  syncMoments();
+}
+function updateMomentSong(ref,source){
+  if(!momentData||momentPrinter!==nativeSelected)return;
+  for(const {id} of MOMENTS)if(momentData[id].song===ref)saveMoment(id,{source});
 }
 function momentSongs(){
   const items=builtins.map(base=>{const project=builtinSong(base);return {ref:'builtin:'+base.key,title:project.title,project,builtin:true};});
@@ -609,7 +659,6 @@ function stopMomentSound(){
   for(const node of momentNodes)try{node.stop();node.disconnect();}catch{}
   momentNodes=[];
   if(momentGain){momentGain.disconnect();momentGain=null;}
-  momentTesting=null;
   listeningRef=null;
 }
 async function playProjectPC(project){
@@ -626,87 +675,7 @@ async function playProjectPC(project){
   momentTimer=setTimeout(()=>{stopMomentSound();soundStopped();},songSeconds(project)*1000+400);
   return true;
 }
-function soundStopped(){renderMoments();renderMomentNotice();if(currentTab==='play')renderLibrary();}
-function momentBlocker(){
-  if(printerPlaying||printerStarting)return 'music.playing';
-  if(!printer.connected||!printer.ready||!printer.idle)return printer.reason||'msg.040';
-  if(!printer.homed||printer.reason_code==='printer.motorsOff')return 'home';
-  if(!printer.safe)return printer.reason_code||'music.notReady';
-  if(installationStatus!=='running')return 'tuning.blockedInstallation';
-  if(!calibrationReady)return 'moments.needsTuning';
-  if(!musicSessionActive)return 'moments.waiting';
-  return null;
-}
-function renderMomentNotice(){
-  const pending=momentPending,box=$('momentNotice'),action=$('momentAction');
-  if(!pending||pending.printer!==nativeSelected){box.hidden=true;return;}
-  box.hidden=false;
-  box.classList.toggle('alert',pending.id==='printStopped');
-  $('momentSymbol').textContent=MOMENTS.find(item=>item.id===pending.id).symbol;
-  $('momentTitle').textContent=I18N.t('moments.notice.'+pending.id);
-  const title=momentSong(pending.ref)?.title||pending.title;
-  if(pending.where==='pc'){
-    const playing=momentNodes.length>0&&!momentTesting;
-    $('momentText').textContent=I18N.t(playing?'moments.notice.playingPC':'moments.notice.tapToPlay',{title});
-    action.hidden=false;
-    action.disabled=false;
-    action.dataset.action=playing?'stop':'pc';
-    action.textContent=I18N.t(playing?'moments.stop':'moments.play');
-    return;
-  }
-  const blocker=momentBlocker();
-  const text=I18N.t('moments.notice.u1Print',{title});
-  $('momentText').textContent=blocker&&blocker!=='home'&&blocker!=='music.playing'?text+' '+I18N.t(blocker).replace(/[^.…!]$/,'$&.'):text;
-  action.hidden=printerPlaying;
-  action.dataset.action=blocker==='home'?'home':'u1';
-  action.textContent=I18N.t(blocker==='home'?'setup.homeButton':'moments.playU1');
-  action.disabled=blocker==='home'?!nativeInvoke||installationStatus!=='running'||homingBusy:!!blocker;
-}
-function fireMoment(id){
-  const config=momentSettings()[id],chosen=config.on?momentSong(config.song):null;
-  if(!chosen)return;
-  stopMomentSound();
-  momentPending={id,ref:chosen.ref,title:chosen.title,where:config.where,clip:config.clip,printer:nativeSelected};
-  notify(I18N.t('moments.notice.'+id));
-  if(config.where==='pc'&&playbackState!=='playing'&&!printerPlaying&&!printerStarting)
-    playProjectPC(momentProject(chosen.project,config.clip)).then(()=>{renderMoments();renderMomentNotice();});
-  renderMomentNotice();
-}
-async function momentAction(){
-  const pending=momentPending,action=$('momentAction').dataset.action;
-  if(!pending)return;
-  if(action==='stop'){stopMomentSound();renderMomentNotice();return;}
-  if(action==='home'){startHoming();return;}
-  const chosen=momentSong(pending.ref);
-  if(!chosen){notify(I18N.t('moments.songMissing'));return;}
-  if(action==='pc'){
-    if(playbackState==='playing')stopPreview(false);
-    if(!(await playProjectPC(momentProject(chosen.project,pending.clip))))notify(I18N.t('msg.146'));
-    renderMoments();renderMomentNotice();
-    return;
-  }
-  $('momentAction').disabled=true;
-  if(await playOnPrinter(momentProject(chosen.project,pending.clip))&&momentPending===pending)momentPending=null;
-  renderMomentNotice();
-}
-function observePrintState(identity,ready,state){
-  if(printStatePrinter!==identity){printStatePrinter=identity;previousPrintState=null;}
-  if(typeof state!=='string'||(!ready&&state!=='error'))return;
-  const was=previousPrintState;
-  previousPrintState=state;
-  if(state==='printing'){if(momentPending){stopMomentSound();momentPending=null;renderMomentNotice();}return;}
-  if(!['printing','paused'].includes(was))return;
-  if(state==='complete')fireMoment('printDone');
-  else if(state==='error')fireMoment('printStopped');
-}
-async function listenMoment(id,chosen){
-  if(momentTesting===id){stopMomentSound();renderMoments();renderMomentNotice();return;}
-  if(printerPlaying||printerStarting){notify(I18N.t(printerPlaying?'music.playing':'music.starting'));return;}
-  if(playbackState==='playing')stopPreview(false);
-  if(await playProjectPC(momentProject(chosen.project,momentSettings()[id].clip)))momentTesting=id;
-  else notify(I18N.t('msg.146'));
-  renderMoments();renderMomentNotice();
-}
+function soundStopped(){renderMoments();if(currentTab==='play')renderLibrary();}
 function clipEditor(id,chosen,toggle){
   const project=chosen.project,range=clipRange(project,momentSettings()[id].clip),points=range.points,total=Math.max(.001,songSeconds(project));
   const panel=document.createElement('div');panel.className='moment-clip-panel';
@@ -732,9 +701,8 @@ function clipEditor(id,chosen,toggle){
     blocks.forEach((block,i)=>block.classList.toggle('out',i<first||i>last));
     start.shown.textContent=formatDuration(from)+' · '+I18N.t('moments.clipNote',{index:first+1});
     end.shown.textContent=formatDuration(to)+' · '+I18N.t('moments.clipNote',{index:last+1});
-    const where=momentSettings()[id].where;
-    info.textContent=I18N.t('moments.clipLength',{length:formatDuration(to-from)})+(where==='u1'&&to-from>45+1e-6?' '+I18N.t('moments.clipTooLong'):'');
-    info.classList.toggle('missing',where==='u1'&&to-from>45+1e-6);
+    info.textContent=I18N.t('moments.clipLength',{length:formatDuration(to-from)})+(to-from>45+1e-6?' '+I18N.t('moments.clipTooLong'):'');
+    info.classList.toggle('missing',to-from>45+1e-6);
     return {first,last,from,to};
   };
   const save=()=>{
@@ -747,14 +715,9 @@ function clipEditor(id,chosen,toggle){
   const actions=document.createElement('div');actions.className='moment-clip-actions';
   const whole=document.createElement('button');whole.type='button';whole.className='button light';whole.textContent=I18N.t('moments.clipReset');
   whole.addEventListener('click',()=>{saveMoment(id,{clip:null});renderMoments();});
-  const listen=document.createElement('button');listen.type='button';listen.className='button outline';
-  listen.textContent=I18N.t(momentTesting===id?'moments.stop':'moments.clipListen');
-  listen.addEventListener('click',()=>listenMoment(id,chosen));
-  const printerButton=document.createElement('button');printerButton.type='button';printerButton.className='button peach';printerButton.textContent=I18N.t('moments.clipOnU1');
-  printerButton.addEventListener('click',()=>playOnPrinter(momentProject(project,momentSettings()[id].clip)));
   const done=document.createElement('button');done.type='button';done.className='button outline';done.textContent=I18N.t('moments.clipDone');
   done.addEventListener('click',()=>{momentClipOpen=null;renderMoments();});
-  actions.append(listen,printerButton,whole,done);
+  actions.append(whole,done);
   const hint=document.createElement('p');hint.className='moment-clip-hint';hint.textContent=I18N.t('moments.clipHint');
   panel.append(strip,start.wrap,end.wrap,info,actions,hint);
   update();
@@ -763,11 +726,15 @@ function clipEditor(id,chosen,toggle){
 function renderMoments(){
   const card=$('momentsCard');
   if(card.hidden)return;
-  const connected=!!nativeSelected,settings=momentSettings(),songs=momentSongs();
+  const connected=!!nativeSelected&&momentPrinter===nativeSelected&&!!momentData,settings=momentSettings(),songs=momentSongs();
+  if(momentPrinter!==nativeSelected)momentStatus('');
+  else momentStatus(momentState);
+  for(const item of Object.values(settings))if(item.source&&!songs.some(s=>s.ref===item.song))
+    songs.push({ref:item.song,title:item.source.title,project:item.source});
   $('momentsHint').textContent=I18N.t(connected?'moments.hint':'moments.needPrinter');
   const option=(value,text)=>{const item=document.createElement('option');item.value=value;item.textContent=text;return item;};
   $('momentsList').replaceChildren(...MOMENTS.map(({id,symbol})=>{
-    const config=settings[id],chosen=songs.find(item=>item.ref===config.song)||null,active=config.on&&!!chosen;
+    const config=settings[id],chosen=config.source?{project:config.source}:songs.find(item=>item.ref===config.song)||null,active=config.on&&!!chosen;
     const row=document.createElement('div');row.className='moment-row'+(active?' on':'');
     const head=document.createElement('label');head.className='toggle-row moment-head';
     const icon=document.createElement('span');icon.className='moment-symbol';icon.textContent=symbol;icon.setAttribute('aria-hidden','true');
@@ -787,23 +754,13 @@ function renderMoments(){
       optgroup.append(...group.map(item=>option(item.ref,item.title)));
       select.append(optgroup);
     }
-    select.value=chosen?chosen.ref:'';
+    select.value=chosen?config.song:'';
     select.addEventListener('change',()=>{saveMoment(id,{song:select.value||null,on:!!select.value,clip:null});if(momentClipOpen===id)momentClipOpen=null;renderMoments();});
-    const where=document.createElement('div');where.className='moment-where';where.setAttribute('role','group');
-    where.setAttribute('aria-label',I18N.t('moments.where'));
-    for(const value of ['pc','u1']){
-      const button=document.createElement('button');button.type='button';button.disabled=!connected;
-      button.textContent=I18N.t('moments.'+value);
-      button.setAttribute('aria-pressed',String(config.where===value));
-      button.addEventListener('click',()=>{if(config.where!==value){saveMoment(id,{where:value});renderMoments();}});
-      where.append(button);
-    }
     const listen=document.createElement('button');listen.type='button';listen.className='button outline moment-listen';
-    const testing=momentTesting===id;
-    listen.textContent=I18N.t(testing?'moments.stop':'moments.listen');
+    listen.textContent=I18N.t('moments.clipOnU1');
     listen.disabled=!chosen||printerPlaying||printerStarting;
-    listen.addEventListener('click',()=>listenMoment(id,chosen));
-    controls.append(select,where,listen);
+    listen.addEventListener('click',()=>playOnPrinter(momentProject(chosen.project,momentSettings()[id].clip)));
+    controls.append(select,listen);
     row.append(head,controls);
     if(chosen){
       const clipBox=document.createElement('div');clipBox.className='moment-clip';
@@ -815,8 +772,8 @@ function renderMoments(){
       if(momentClipOpen===id&&connected)clipBox.append(clipEditor(id,chosen,toggle));
       row.append(clipBox);
     }
-    const tooLong=chosen&&config.where==='u1'&&momentSeconds(chosen.project,config.clip)>45+1e-6;
-    const hint=config.song&&!chosen?'moments.songMissing':tooLong?'moments.clipTooLong':active&&config.where==='u1'?'moments.u1Note':null;
+    const tooLong=chosen&&momentSeconds(chosen.project,config.clip)>45+1e-6;
+    const hint=config.song&&!chosen?'moments.songMissing':tooLong?'moments.clipTooLong':null;
     if(hint){const note=document.createElement('p');note.className='moment-note'+(config.song&&!chosen||tooLong?' missing':'');note.textContent=I18N.t(hint);row.append(note);}
     return row;
   }));
@@ -1229,6 +1186,7 @@ function updateStatus(){
   $('stepInstall').hidden=!connected;
   $('stepHome').hidden=!connected;
   $('stepTuning').hidden=!connected;
+  if(connected)showSoundMode();
   $('setupCounter').hidden=!connected;
   $('setupCounter').textContent=[connected,installed,homed,tuned].filter(Boolean).length+'/4';
   $('settingsConnection').textContent=connected?`${nativeSelected?.name||'U1'} - ${nativeSelected?.ip||''}`:I18N.t('msg.064');
@@ -1268,7 +1226,7 @@ function updateStatus(){
   $('emergencyPrinter').hidden=!printerPlaying;
   $('stopPrinterGlobal').hidden=!printerPlaying&&!printerStarting;
   $('view-compose').classList.toggle('is-playing',printerPlaying||playbackState==='playing');
-  renderMomentNotice();
+
   if(currentTab==='compose')$('playbackReason').textContent=currentOverlaps.ranges.length?I18N.t('msg.068'):(song.volume??100)===0?I18N.t('msg.039'):printerPlaying?I18N.t('music.playing'):printerStarting?I18N.t(printerStartCancelled?'music.cancelling':'music.starting'):'';
 }
 function updateSshAlert(){
@@ -1314,7 +1272,6 @@ async function refreshPrinter(){
     if(nativeSelected!==selectedPrinter||request!==printerStatusSequence)return;
     printerFailures=0;
     const connected=s.connected===true,ready=s.klipper_state==='ready',idle=['standby','complete'].includes(s.print_state)&&s.motion_idle===true&&!s.paused;
-    if(connected)observePrintState(selectedPrinter?.serial||selectedPrinter?.ip||null,ready,s.print_state);
     const homed=s.homed_axes==='xyz'||Array.isArray(s.homed_axes)&&['x','y','z'].every(axis=>s.homed_axes.includes(axis));
     if(idle||!connected||homed)observedHoming=false;
     else if(['standby','complete'].includes(s.print_state)&&s.idle_state==='Printing'&&typeof s.homed_axes==='string'&&s.homed_axes!=='xyz')observedHoming=true;
@@ -1360,6 +1317,7 @@ async function refreshInstallation(){
       installationPending=null;
       updateStatus();
       if(installationStatus==='running'){syncMusicSession();refreshCalibration(true);}
+      if(['running','stopped'].includes(installationStatus))loadMoments(selected);
       if(failed&&nativeSelected===selected&&sshTrustState==='trusted'&&++installationAttempts<3)setTimeout(refreshInstallation,6000);
     }
   })();
@@ -1704,6 +1662,7 @@ async function playOnPrinter(project=null){
     stopMomentSound();
     const toPlay=project?validateProject(JSON.parse(requestedSong)):JSON.parse(requestedSong);
     delete toPlay.uid;
+    toPlay.soundMode=soundMode();
     notify(I18N.t('music.starting'));
     playSent=true;
     const result=await nativeInvoke('play_song',{ip:selected.ip,serial:selected.serial,song:toPlay,bedClear:true});
@@ -2071,6 +2030,7 @@ async function saveSong(asCopy=false){
       &&!(await confirmAction('library.changedTitle','library.changedElsewhere','library.replace','danger'))){notify(I18N.t('library.notSaved'));return;}
     if(originalId?.startsWith('builtin:')){
       saveBuiltinEdit(originalId.slice(8),entry);
+      updateMomentSong(originalId,entry);
       if(songToken===token){savedSnapshot=JSON.stringify(song);storedPrint=storedRecord(originalId);}
       renderSaveState();
       if(currentTab==='play')renderLibrary();
@@ -2094,6 +2054,7 @@ async function saveSong(asCopy=false){
       if(songToken===token&&JSON.stringify(song)===snapshot)notify(I18N.t(copy?'library.savedCopy':'msg.091'));
     }else if(libraryMode==='local'){
       const uid=storeLocalSong(entry,originalId?.startsWith('local:')?originalId.slice(6):null);
+      updateMomentSong('mine:'+uid,entry);
       if(songToken===token){song.uid=uid;currentProjectId='local:'+uid;currentRevision=null;savedSnapshot=JSON.stringify(song);storedPrint=storedRecord(currentProjectId);}
       renderSaveState();
       await refreshLibrary();
@@ -2668,8 +2629,15 @@ function bind(){
   $('sshRestartFirmware').addEventListener('click',()=>sshRun('restart'));
   $('sshStopCalibration').addEventListener('click',sshStopCalibration);
   $('operationSuccessOk').addEventListener('click',()=>$('operationSuccessDialog').close());
-  $('momentAction').addEventListener('click',momentAction);
-  $('momentDismiss').addEventListener('click',()=>{stopMomentSound();momentPending=null;renderMomentNotice();renderMoments();});
+  $('soundMode').addEventListener('change',()=>{
+    if(!momentData||momentPrinter!==nativeSelected)return;
+    momentData={...momentData,mode:$('soundMode').value};
+    showSoundMode();syncMoments();
+  });
+  $('momentRetry').addEventListener('click',()=>{
+    if(momentData)syncMoments();
+    else{momentPrinter=null;loadMoments(nativeSelected);}
+  });
   $('updatesCheck').addEventListener('click',checkReleases);
   $('releaseOpen').addEventListener('click',()=>nativeInvoke('open_releases').catch(()=>notify(I18N.t('updates.unavailable'))));
   $('sshDialog').addEventListener('cancel',event=>{if(sshBusy)event.preventDefault();});
@@ -2996,7 +2964,7 @@ async function sshRun(action){
     if(!result.ok)throw Error('ssh.installFailed');
     if(nativeSelected!==selected)return;
     await sshInspect();
-    if(action==='uninstall'){musicSessionActive=false;}else if(installationStatus==='running'){syncMusicSession();}
+    if(action==='uninstall'){musicSessionActive=false;momentPrinter=null;momentData=null;renderMoments();}else if(installationStatus==='running'){syncMusicSession();loadMoments(selected);}
     if(action==='install'&&installationStatus==='restart')return;
     if(installationStatus==='unsupported'){
       sshNotice(I18N.t('ssh.unsupportedShaper'),true);
@@ -3023,7 +2991,7 @@ function updateLanguage(previous){
     if(index>=0&&!builtinEdits()[builtins[index].key]?.titleEdited&&song.title===previous[index]){song.title=builtins[index].title;savedSnapshot=JSON.stringify(song);}
   }
   if(printer.reason_code)printer.reason=I18N.t(printer.reason_code);
-  updateTransport();render();updateSshAlert();updateTuningDialog();renderMoments();renderMomentNotice();refreshPrinter();refreshCalibration();if(releaseInfo)showReleases();
+  updateTransport();render();updateSshAlert();updateTuningDialog();renderMoments();refreshPrinter();refreshCalibration();if(releaseInfo)showReleases();
 }
 async function nativeStart(){
   if(!nativeInvoke)return;
