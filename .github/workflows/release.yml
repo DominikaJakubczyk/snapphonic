@@ -21,6 +21,9 @@ jobs:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
       - name: Validate version
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
