@@ -1,0 +1,29 @@
+<p align="center">
+  <img src="studio/assets/app-icon.png" width="100" alt="Snapphonic">
+</p>
+<h1 align="center">Snapphonic Studio</h1>
+<p align="center">Play music with the motors of your Snapmaker U1.</p>
+
+## Pick a melody
+
+Choose a built-in song or one of your own. Set a tune for a finished print or a print error. Pick the whole song or just your favorite part.
+
+![Melody library with built-in songs and a separate collection for your own music](screenshots/library.png)
+
+## Make it yours
+
+Import a MIDI file or write a melody. Select notes to move them together, shift an octave or repeat a phrase. Listen on your computer, then play it on the U1 when the bed is clear.
+
+![Piano roll with a phrase selected in Ride of the Valkyries](screenshots/editor.png)
+
+## Tune your U1
+
+The printer plays 57 notes from E1 to C6. Watch the vibration chart fill in as it plays. Your custom motor settings stay intact.
+
+<p align="center">
+  <img src="screenshots/tuning.png" width="620" alt="Tuning results with measured vibration levels for all 57 notes">
+</p>
+
+Share a melody as a Snapphonic file, MIDI or WAV.
+
+© 2026 Dominika Jakubczyk

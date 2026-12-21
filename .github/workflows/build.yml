@@ -1,0 +1,221 @@
+name: Snapphonic builds
+
+on:
+  workflow_dispatch:
+    inputs:
+      publish_preview:
+        description: 'Publish downloadable test installers as a prerelease'
+        type: boolean
+        required: true
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: builds-${{ github.ref }}-${{ inputs.publish_preview && github.run_id || 'diagnostic' }}
+  cancel-in-progress: ${{ !inputs.publish_preview }}
+
+jobs:
+  prepare:
+    name: Prepare manual build
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - name: Create draft preview release
+        if: inputs.publish_preview
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release create "ci-${{ github.run_id }}" --target "$GITHUB_SHA" --draft --prerelease \
+            --title "Snapphonic test #${{ github.run_number }}" \
+            --notes "Unverified test installers from commit $GITHUB_SHA. Not a stable release. U1 compatibility and physical playback require verification before release."
+
+  desktop:
+    name: ${{ matrix.label }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 75
+    needs: prepare
+    permissions:
+      contents: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: Linux x64
+            runner: ubuntu-22.04
+            rust_target: x86_64-unknown-linux-gnu
+            bundles: deb,appimage
+            artifact: linux-x64
+          - label: Windows x64
+            runner: windows-latest
+            rust_target: x86_64-pc-windows-msvc
+            bundles: nsis
+            artifact: windows-x64
+          - label: macOS Apple Silicon
+            runner: macos-15
+            rust_target: aarch64-apple-darwin
+            bundles: dmg
+            artifact: macos-arm64
+          - label: macOS Intel
+            runner: macos-15-intel
+            rust_target: x86_64-apple-darwin
+            bundles: dmg
+            artifact: macos-x64
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Bundle translations
+        run: python scripts/bundle_locales.py
+      - name: Linux dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf libfuse2
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.rust_target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: native/src-tauri -> target
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: native/package-lock.json
+      - name: Install Tauri CLI
+        run: npm ci --prefix native --no-audit --no-fund
+      - name: Cache verified Tauri GStreamer asset
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          target="${XDG_CACHE_HOME:-$HOME/.cache}/tauri/gstreamer-1.0/x86_64/libgsttauriasset.so"
+          mkdir -p "$(dirname "$target")"
+          curl --fail --location --silent --show-error --retry 5 --retry-all-errors --connect-timeout 10 --max-time 120 \
+            'https://github.com/tauri-apps/tauri-gstreamer-plugin/releases/download/gst-plugin-tauri-v0.0.2/libgsttauriasset-x86_64.so' \
+            --output "$target.tmp"
+          printf '%s  %s\n' '7e94585bd146e20022df4fee574f10967840bae9ded3b5099a13b182cdb0d2f8' "$target.tmp" | sha256sum --check --status
+          mv "$target.tmp" "$target"
+      - name: Build desktop installers
+        working-directory: native
+        env:
+          APPLE_SIGNING_IDENTITY: '-'
+        run: npx tauri build --ci --target ${{ matrix.rust_target }} --bundles ${{ matrix.bundles }}
+      - name: Upload preview installers
+        if: inputs.publish_preview
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          SNAPPHONIC_RELEASE_TAG: ci-${{ github.run_id }}
+        run: |
+          python scripts/release_assets.py collect ${{ matrix.artifact }}
+          python scripts/release_assets.py upload
+  android:
+    name: Android arm64 APK (test)
+    runs-on: ubuntu-22.04
+    timeout-minutes: 90
+    needs: prepare
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Bundle translations
+        run: python scripts/bundle_locales.py
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Android SDK and NDK
+        shell: bash
+        run: |
+          : "${ANDROID_HOME:?Android SDK missing}"
+          SDKMANAGER=$(find "$ANDROID_HOME/cmdline-tools" -type f -name sdkmanager | sort -V | tail -1)
+          test -n "$SDKMANAGER"
+          "$SDKMANAGER" --sdk_root="$ANDROID_HOME" --install 'platforms;android-35' 'build-tools;35.0.0' 'ndk;27.2.12479018'
+          echo "NDK_HOME=$ANDROID_HOME/ndk/27.2.12479018" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/27.2.12479018" >> "$GITHUB_ENV"
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: native/src-tauri -> target
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: native/package-lock.json
+      - name: Install Tauri CLI
+        run: npm ci --prefix native --no-audit --no-fund
+      - name: Initialize Android project
+        working-directory: native
+        run: npx tauri android init --ci --skip-targets-install
+      - name: Configure LAN access and application icon
+        run: |
+          python scripts/android_manifest.py
+          cd native
+          npx tauri icon src-tauri/icon-manifest.json
+      - name: Configure automatic Android debug signing
+        run: python scripts/android_signing.py --debug
+      - name: Build release APK with debug certificate
+        working-directory: native
+        run: npx tauri android build --ci --apk --target aarch64
+      - name: Upload preview APK
+        if: inputs.publish_preview
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          SNAPPHONIC_RELEASE_TAG: ci-${{ github.run_id }}
+        run: |
+          python scripts/release_assets.py collect android-arm64
+          python scripts/release_assets.py upload
+
+  printer:
+    name: Package U1 add-on for preview
+    if: inputs.publish_preview
+    needs: prepare
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - name: Upload U1 preview package
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          SNAPPHONIC_RELEASE_TAG: ci-${{ github.run_id }}
+        run: |
+          python3 scripts/bundle_locales.py
+          python3 scripts/package_printer.py
+          mkdir -p dist/release
+          cp dist/snapphonic-u1-*.zip dist/release/
+          python3 scripts/release_assets.py upload
+
+  publish_preview:
+    name: Verify and publish test installers
+    if: inputs.publish_preview
+    needs: [desktop, android, printer]
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Verify all platforms and publish prerelease
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          SNAPPHONIC_RELEASE_TAG: ci-${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist/release
+          gh release download "$SNAPPHONIC_RELEASE_TAG" --dir dist/release
+          python3 scripts/release_assets.py verify
+          gh release upload "$SNAPPHONIC_RELEASE_TAG" dist/release/SHA256SUMS --clobber
+          gh release edit "$SNAPPHONIC_RELEASE_TAG" --draft=false --prerelease=true

@@ -1,0 +1,13 @@
+{
+  "name": "snapphonic-native",
+  "version": "1.1.27",
+  "private": true,
+  "description": "Snapphonic Studio - edytor i odtwarzacz melodii dla Snapmaker U1",
+  "devDependencies": {
+    "@tauri-apps/cli": "2.13.0"
+  },
+  "scripts": {
+    "tauri": "tauri"
+  },
+  "author": "Dominika Jakubczyk <dominika.jakubczyk@onet.pl>"
+}

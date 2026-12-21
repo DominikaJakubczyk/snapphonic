@@ -1,0 +1,216 @@
+name: Snapphonic release
+
+on:
+  push:
+    tags:
+      - 'v1.*'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: snapphonic-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Validate version
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          python3 scripts/preflight_release.py
+          git fetch --no-tags origin main
+          git merge-base --is-ancestor "$GITHUB_SHA" origin/main
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            test "$(gh release view "$GITHUB_REF_NAME" --json isDraft --jq '.isDraft')" = "true" || exit 1
+          else
+            gh release create "$GITHUB_REF_NAME" --draft --title "Snapphonic $GITHUB_REF_NAME" --generate-notes
+          fi
+
+  desktop:
+    needs: prepare
+    permissions:
+      contents: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: windows-x64
+            runner: windows-latest
+            rust: x86_64-pc-windows-msvc
+            bundles: nsis
+          - target: linux-x64
+            runner: ubuntu-22.04
+            rust: x86_64-unknown-linux-gnu
+            bundles: deb,appimage
+          - target: macos-arm64
+            runner: macos-15
+            rust: aarch64-apple-darwin
+            bundles: dmg
+          - target: macos-x64
+            runner: macos-15-intel
+            rust: x86_64-apple-darwin
+            bundles: dmg
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - run: python scripts/bundle_locales.py
+      - name: Linux dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf libfuse2
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.rust }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: native/src-tauri -> target
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: native/package-lock.json
+      - run: npm ci --prefix native --no-audit --no-fund
+      - name: Cache verified Tauri GStreamer asset
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          target="${XDG_CACHE_HOME:-$HOME/.cache}/tauri/gstreamer-1.0/x86_64/libgsttauriasset.so"
+          mkdir -p "$(dirname "$target")"
+          curl --fail --location --silent --show-error --retry 5 --retry-all-errors --connect-timeout 10 --max-time 120 \
+            'https://github.com/tauri-apps/tauri-gstreamer-plugin/releases/download/gst-plugin-tauri-v0.0.2/libgsttauriasset-x86_64.so' \
+            --output "$target.tmp"
+          printf '%s  %s\n' '7e94585bd146e20022df4fee574f10967840bae9ded3b5099a13b182cdb0d2f8' "$target.tmp" | sha256sum --check --status
+          mv "$target.tmp" "$target"
+      - name: Build installer
+        working-directory: native
+        env:
+          APPLE_SIGNING_IDENTITY: '-'
+        run: npx tauri build --ci --target ${{ matrix.rust }} --bundles ${{ matrix.bundles }}
+      - name: Upload installer to draft
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          python scripts/release_assets.py collect ${{ matrix.target }}
+          python scripts/release_assets.py upload
+
+  android:
+    needs: prepare
+    runs-on: ubuntu-22.04
+    timeout-minutes: 90
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - run: python scripts/bundle_locales.py
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Android SDK and NDK
+        run: |
+          set -euo pipefail
+          : "${ANDROID_HOME:?}"
+          SDKMANAGER=$(find "$ANDROID_HOME/cmdline-tools" -type f -name sdkmanager | sort -V | tail -1)
+          test -n "$SDKMANAGER"
+          "$SDKMANAGER" --sdk_root="$ANDROID_HOME" --install 'platforms;android-35' 'build-tools;35.0.0' 'ndk;27.2.12479018'
+          echo "NDK_HOME=$ANDROID_HOME/ndk/27.2.12479018" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/27.2.12479018" >> "$GITHUB_ENV"
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: native/src-tauri -> target
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: native/package-lock.json
+      - run: npm ci --prefix native --no-audit --no-fund
+      - name: Prepare Android project
+        working-directory: native
+        run: npx tauri android init --ci --skip-targets-install
+      - name: Configure Android
+        run: |
+          python scripts/android_manifest.py
+          python scripts/android_signing.py --release
+          cd native
+          npx tauri icon src-tauri/icon-manifest.json
+      - name: Prepare Android release key
+        env:
+          SNAPPHONIC_ANDROID_KEYSTORE_B64: ${{ secrets.SNAPPHONIC_ANDROID_KEYSTORE_B64 }}
+        run: |
+          test -n "$SNAPPHONIC_ANDROID_KEYSTORE_B64"
+          printf '%s' "$SNAPPHONIC_ANDROID_KEYSTORE_B64" | base64 --decode > "$RUNNER_TEMP/snapphonic-release.keystore"
+          test -s "$RUNNER_TEMP/snapphonic-release.keystore"
+          chmod 600 "$RUNNER_TEMP/snapphonic-release.keystore"
+      - name: Build signed release APK
+        working-directory: native
+        env:
+          SNAPPHONIC_ANDROID_KEY_ALIAS: ${{ secrets.SNAPPHONIC_ANDROID_KEY_ALIAS }}
+          SNAPPHONIC_ANDROID_KEY_PASSWORD: ${{ secrets.SNAPPHONIC_ANDROID_KEY_PASSWORD }}
+          SNAPPHONIC_ANDROID_STORE_PASSWORD: ${{ secrets.SNAPPHONIC_ANDROID_STORE_PASSWORD }}
+          SNAPPHONIC_ANDROID_KEYSTORE_PATH: ${{ runner.temp }}/snapphonic-release.keystore
+        run: npx tauri android build --ci --apk --target aarch64
+      - name: Upload APK to draft
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          python scripts/release_assets.py collect android-arm64
+          python scripts/release_assets.py upload
+
+  printer:
+    needs: prepare
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - run: python3 scripts/bundle_locales.py
+      - name: Package U1 add-on
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          python3 scripts/package_printer.py
+          mkdir -p dist/release
+          cp dist/snapphonic-u1-*.zip dist/release/
+          python3 scripts/release_assets.py upload
+
+  publish:
+    needs: [desktop, android, printer]
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Check release files and publish
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist/release
+          gh release download "$GITHUB_REF_NAME" --dir dist/release
+          python scripts/release_assets.py verify
+          gh release upload "$GITHUB_REF_NAME" dist/release/SHA256SUMS --clobber
+          gh release edit "$GITHUB_REF_NAME" --draft=false --prerelease=false

@@ -1,0 +1,45 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Snapphonic Studio",
+  "version": "1.1.27",
+  "identifier": "app.snapphonic.studio",
+  "build": {
+    "frontendDist": "../../studio"
+  },
+  "app": {
+    "withGlobalTauri": true,
+    "windows": [
+      {
+        "title": "Snapphonic Studio",
+        "width": 1280,
+        "height": 860,
+        "minWidth": 860,
+        "minHeight": 600,
+        "backgroundColor": "#F9F8FD"
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src ipc: http://ipc.localhost; object-src 'none'; base-uri 'self'"
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": "all",
+    "shortDescription": "Twórz i odkrywaj melodie ze Snapphonic",
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.png",
+      "icons/icon.ico",
+      "icons/icon.icns"
+    ],
+    "publisher": "Dominika Jakubczyk",
+    "copyright": "Copyright © 2026 Dominika Jakubczyk",
+    "homepage": "https://github.com/DominikaJakubczyk/snapphonic",
+    "longDescription": "Snapphonic Studio to edytor melodii z odsłuchem na komputerze i drukarce Snapmaker U1.",
+    "android": {
+      "versionCode": 1001027
+    }
+  }
+}

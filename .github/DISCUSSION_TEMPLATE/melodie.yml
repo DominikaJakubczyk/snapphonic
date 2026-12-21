@@ -1,0 +1,26 @@
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Dziękujemy, że dzielisz się melodią! W Snapphonic kliknij **⤴ Udostępnij**, zapisz **plik melodii** (`.snapphonic.json`) i **nagranie WAV**, a potem przeciągnij oba pliki do pola poniżej. Najfajniejsze melodie dodamy do programu jako główne melodie.
+
+        Thank you for sharing a melody! In Snapphonic click **⤴ Share**, save the **melody file** (`.snapphonic.json`) and the **WAV recording**, then drag both files into the field below. We will add the best melodies to the app as main melodies.
+  - type: textarea
+    id: files
+    attributes:
+      label: Pliki / Files
+      description: Przeciągnij tutaj plik .snapphonic.json i nagranie .wav. / Drag the .snapphonic.json file and the .wav recording here.
+    validations:
+      required: true
+  - type: textarea
+    id: story
+    attributes:
+      label: Kilka słów / A few words
+      description: Skąd jest melodia, czy to Twoja kompozycja albo aranżacja i jak brzmi na Twojej U1. / Where the melody comes from, whether it is your own composition or arrangement, and how it sounds on your U1.
+  - type: checkboxes
+    id: rights
+    attributes:
+      label: Prawa / Rights
+      options:
+        - label: Mogę udostępnić tę melodię i zgadzam się, żeby trafiła do Snapphonic. / I may share this melody and agree that it can be added to Snapphonic.
+          required: true

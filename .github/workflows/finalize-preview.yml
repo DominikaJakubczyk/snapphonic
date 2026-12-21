@@ -1,0 +1,40 @@
+name: Finalize Snapphonic preview
+
+on:
+  workflow_dispatch:
+    inputs:
+      preview_tag:
+        description: 'Existing draft tag, for example ci-46653743359'
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: snapphonic-finalize-${{ inputs.preview_tag }}
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Validate and publish existing preview assets
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          SNAPPHONIC_RELEASE_TAG: ${{ inputs.preview_tag }}
+        run: |
+          set -euo pipefail
+          [[ "$SNAPPHONIC_RELEASE_TAG" =~ ^ci-[0-9]+$ ]]
+          test "$(gh release view "$SNAPPHONIC_RELEASE_TAG" --json isDraft --jq '.isDraft')" = true
+          mkdir -p dist/release
+          gh release download "$SNAPPHONIC_RELEASE_TAG" --dir dist/release
+          python scripts/release_assets.py verify
+          gh release upload "$SNAPPHONIC_RELEASE_TAG" dist/release/SHA256SUMS --clobber
+          gh release edit "$SNAPPHONIC_RELEASE_TAG" --draft=false --prerelease=true
