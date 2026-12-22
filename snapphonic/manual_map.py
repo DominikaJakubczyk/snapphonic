@@ -122,28 +122,50 @@ def point(pitch, motors, bounds, ratio):
     return profile
 
 
-def apply(events, model, volume, loud=False):
+STEP_MINIMUMS = {52: 4, 53: 3, 54: 3, 55: 3, 63: 3, 64: 3, 65: 3}
+STEP_LIMITS = {47: 9, 48: 9, 49: 8, 50: 8, 51: 6, 52: 6, 53: 6, 54: 6}
+
+
+def apply(events, model, volume, mode='standard'):
+    if mode not in ('quiet', 'standard', 'loud'):
+        raise ValueError('Invalid playback mode')
     settings = user_settings()
-    if loud:
-        notes = json.loads(Path(__file__).with_name('loudness_reference.json').read_text())['notes']
-        settings = settings or {'__mix__': {}}
-        for note, record in notes.items():
-            if note in settings['__mix__']:
-                continue
-            settings['__mix__'][note] = [motor for motor in ('A', 'B', 'Z') if motor in record]
-            for motor, (low, high) in record.items():
-                settings[f'{motor}:{note}'] = {'min': low, 'max': high}
-    if settings is None:
-        return
+    measured = model.map_max['notes'] if model.map_max else {}
     for event in events:
         if 'note' not in event:
             continue
         pitch = event['note']
-        mapped = entry(settings, pitch, model.profile, model.reference)
-        if mapped is None:
-            continue
-        motors, bounds = mapped
-        ratio = max(0., min(1., (volume / 100) * event.get('velocity', 1)))
-        event['profile'] = point(pitch, motors, bounds, ratio)
+        ratio = max(0., min(1., volume / 100 * event.get('velocity', 1)))
+        mapped = entry(settings, pitch, model.profile, model.reference) if settings else None
+        if mapped:
+            motors, bounds = mapped
+            event['profile'] = point(pitch, motors, bounds, ratio)
+        else:
+            profile = event['profile']
+            motor = profile['motor']
+            record = measured.get(str(pitch))
+            f = profile['hz']
+            cap = manual_step_cap(f)
+            if motor == 'Z' and pitch == 44 and record and record.get('reason') == 'signal_too_weak':
+                motor, steps = 'B', 3
+            elif motor in ('A', 'B') and 44 <= pitch <= 84:
+                extra = 0
+                if mode != 'quiet' and pitch >= 47 and (not record or
+                        (record['status'] == 'ok' and (record['max'].get('thd') or 0.) <= .15)):
+                    boost = 1 if mode == 'standard' else (3 if pitch in (57, 59) else 2)
+                    extra = round(boost * ratio)
+                if 'steps' in profile:
+                    steps = min(cap, HIGH_STEPS[pitch] + 2, profile['steps'] + extra)
+                    if steps <= profile['steps']:
+                        continue
+                else:
+                    base = round(min(75 * f, 18500) * profile['level'] * math.sqrt(2) / (32 * f * f * SD))
+                    limit = STEP_LIMITS.get(pitch, 5 if pitch < 63 else 4)
+                    steps = min(cap, max(STEP_MINIMUMS.get(pitch, 2), base, min(limit, base + extra)))
+            else:
+                continue
+            event['profile'] = {**profile, 'motor': motor, 'steps': steps, 'register': 'high', 'manual_steps': True,
+                                'level': steps / cap, 'weighted': None, 'verified': False,
+                                'status': 'estimated', 'flags': [*profile['flags'], mode]}
         event['predicted_level_db'] = None
         event['achieved_volume'] = None

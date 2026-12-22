@@ -1,7 +1,7 @@
 'use strict';
 
 const $=id=>document.getElementById(id);
-const REQUIRED_U1_VERSION='1.1.29';
+const REQUIRED_U1_VERSION='1.1.30';
 const nativeInvoke=window.__TAURI__?.core?.invoke??null;
 const BACKEND_ERRORS=[['service restart','backend.serviceRestart'],['module is not active','backend.shaper'],['not installed or active','backend.shaper'],
   ['restart klipper','backend.restartKlipper'],
@@ -554,7 +554,7 @@ let printerStatusSequence=0;
 const MOMENTS=[{id:'printDone',symbol:'✓'},{id:'printStopped',symbol:'!'}];
 let momentNodes=[],momentGain=null,momentTimer=0,momentToken=0,momentClipOpen=null;
 let momentPrinter=null,momentData=null,momentState='',momentWrites=Promise.resolve();
-const soundMode=()=>momentPrinter===nativeSelected&&momentData?.mode==='loud'?'loud':'standard';
+const soundMode=()=>momentPrinter===nativeSelected&&momentData?momentData.mode:'standard';
 function showSoundMode(){
   const mode=soundMode();
   $('soundMode').disabled=!momentData||momentPrinter!==nativeSelected;
@@ -581,14 +581,14 @@ async function loadMoments(selected){
     const {settings}=await nativeInvoke('printer_moments',{ip:selected.ip,serial:selected.serial,settings:null});
     if(nativeSelected!==selected||momentPrinter!==selected)return;
     const legacy=settings?null:JSON.parse(localStorage.getItem('snapphonic.moments.'+(selected.serial||selected.ip))||'null');
-    const data={mode:settings?.mode==='loud'?'loud':'standard'};
+    const data={mode:['quiet','loud'].includes(settings?.mode)?settings.mode:'standard'};
     for(const {id} of MOMENTS){
       const item=(settings||legacy)?.[id];
       data[id]={on:item?.on===true,song:item?.song||null,clip:item?.clip||null,source:item?.source?validateProject(item.source):null};
     }
     momentData=data;
     momentStatus(settings?'saved':'');
-    if(legacy)syncMoments();
+    if(legacy||(settings&&settings.soundRevision!==1))syncMoments();
   }catch{if(nativeSelected===selected)momentStatus('loadFailed');}
   showSoundMode();renderMoments();
 }
@@ -599,7 +599,7 @@ function syncMoments(){
   momentWrites=momentWrites.then(async()=>{
     if(data!==momentData||selected!==nativeSelected)return;
     try{
-      const payload={mode:data.mode};
+      const payload={mode:data.mode,soundRevision:1};
       for(const {id} of MOMENTS){
         const item=data[id],source=item.source||momentSong(item.song)?.project;
         if(item.on&&!source)throw Error();
@@ -1308,7 +1308,7 @@ function followInstallation(){
 }
 function applyInstallation(result){
   const addon=result.addon||{};
-  installationStatus=result.installed!==true?'missing':result.version!==REQUIRED_U1_VERSION?'outdated':addon.ready===false?'repair':result.restart_required?'restart':result.plugin?.supported===false?'unsupported':result.running===true?'running':'stopped';
+  installationStatus=result.installed!==true?'missing':result.version!==REQUIRED_U1_VERSION||!result.sound_modes?.includes('quiet')?'outdated':addon.ready===false?'repair':result.restart_required?'restart':result.plugin?.supported===false?'unsupported':result.running===true?'running':'stopped';
   installationAutomatic=result.installed===true&&addon.ready===true?addon.automatic===true:null;
   renderMoments();
 }

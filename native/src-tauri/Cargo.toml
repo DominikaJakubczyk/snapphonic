@@ -1,6 +1,6 @@
 [package]
 name = "snapphonic-native"
-version = "1.1.29"
+version = "1.1.30"
 edition = "2021"
 authors = ["Dominika Jakubczyk <dominika.jakubczyk@onet.pl>"]
 description = "Snapphonic Studio - melody editor for PC and Snapmaker U1"

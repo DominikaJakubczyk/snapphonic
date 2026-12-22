@@ -64,7 +64,8 @@ def upload():
 
 
 def verify():
-    version = json.loads((ROOT / 'printer/version.json').read_text(encoding='utf-8'))['version']
+    printer = json.loads((ROOT / 'printer/version.json').read_text(encoding='utf-8'))
+    version = printer['version']
     archive_name = f'snapphonic-u1-{version}.zip'
     required = {name for names in NAMES.values() for name in names} | {archive_name}
     actual = {path.name for path in STAGING.iterdir() if path.is_file()} - {'SHA256SUMS'}
@@ -72,7 +73,7 @@ def verify():
         sys.exit(f'Missing: {sorted(required - actual)}; unexpected: {sorted(actual - required)}')
     with zipfile.ZipFile(STAGING / archive_name) as archive:
         package = json.loads(archive.read('snapphonic/version.json'))
-        if package != {'version': version, 'api_version': 1}:
+        if package != printer or package.get('api_version') != 1:
             sys.exit('U1 package version mismatch')
         if any(name.startswith('measurements/') for name in archive.namelist()):
             sys.exit('U1 release contains a historical calibration profile')

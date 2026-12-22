@@ -626,7 +626,11 @@ def report_state(**extra):
     present, plugin, addon = installed(), plugin_status(), addon_status()
     stopped = addon_error(klipper_status())
     loaded = plugin['version'] == SHAPER_VERSION
-    report(ok=True, installed=present, running=owned_server() is not None, version=installation_version(),
+    try:
+        modes = json_file(APP / 'snapphonic/version.json').get('sound_modes', []) if present else []
+    except (OSError, ValueError, AttributeError):
+        modes = []
+    report(ok=True, installed=present, running=owned_server() is not None, version=installation_version(), sound_modes=modes,
            idle=stopped or idle(), plugin=plugin, addon=addon, klipper_stopped=stopped,
            restart_required=stopped or (addon['ready'] and not loaded if present else plugin['version'] is not None),
            **extra)
@@ -653,7 +657,7 @@ def main():
         if len(data) > 2_000_000:
             raise ValueError('Settings too large')
         settings = json.loads(data)
-        if settings['mode'] not in ('standard', 'loud'):
+        if settings['mode'] not in ('quiet', 'standard', 'loud'):
             raise ValueError('Invalid playback mode')
         os.environ['SNAPPHONIC_DATA_DIR'] = str(BASE / 'projects')
         sys.dont_write_bytecode = True
