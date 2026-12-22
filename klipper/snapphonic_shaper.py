@@ -1,31 +1,37 @@
 import hashlib
 import logging
 import json
-import runpy
+import sys
 from pathlib import Path
 
 
 BASE = Path('/home/lava/printer_data/snapphonic')
-MODULE_VERSION = '1.0.5'
+MODULE_VERSION = '1.1.0'
 OEM_SHAPER_SHA256 = '54b7c7c4130f0600f784b9f5940c1d3dd3350b879140ec9f01da2818fd29aac2'
 
 
 class SnapphonicShaper:
-    def __init__(self, config):
-        self.printer = config.get_printer()
-        self.reactor = self.printer.get_reactor()
-        self.gcode = self.printer.lookup_object('gcode')
+    # Loaded only through the Snapphonic loader, which keeps Klipper running if anything here fails.
+    # Handlers registered below must never raise into Klipper or the factory macros.
+    def __init__(self, config, note_waveform):
+        printer = config.get_printer()
+        reactor = printer.get_reactor()
+        gcode = printer.lookup_object('gcode')
+        self.printer = printer
+        self.reactor = reactor
+        self.gcode = gcode
+        self.waveform = note_waveform
         self.active = False
         self.playing = False
         self.last_moment = None
         self.played = set()
-        self.printer.register_event_handler('print_stats:start', self.played.clear)
-        self.printer.register_event_handler('print_stats:stop', self._print_event)
-        self.printer.register_event_handler('print_stats:paused', self._print_event)
         self.deadline = 0.
         self.reason = 'Waiting for Klipper'
         self.shaper = None
         self.timer = None
+        self.printer.register_event_handler('print_stats:start', self.played.clear)
+        self.printer.register_event_handler('print_stats:stop', self._print_event)
+        self.printer.register_event_handler('print_stats:paused', self._print_event)
         self.gcode.register_command('SNAPPHONIC_SHAPER_BEGIN', self.cmd_begin,
                                     desc='Enable Snapphonic music mode without changing the printer configuration')
         self.gcode.register_command('SNAPPHONIC_SHAPER_HEARTBEAT', self.cmd_heartbeat,
@@ -38,22 +44,33 @@ class SnapphonicShaper:
 
     def _ready(self):
         self.reason = 'Unsupported OEM Input Shaper implementation'
-        source = Path(__file__).with_name('input_shaper.py')
         try:
-            if hashlib.sha256(source.read_bytes()).hexdigest() != OEM_SHAPER_SHA256:
+            shaper = self.printer.lookup_object('input_shaper', None)
+            module = sys.modules.get(type(shaper).__module__) if shaper is not None else None
+            source = Path(getattr(module, '__file__', None) or '/nonexistent')
+            if (not callable(self.waveform) or not source.is_file()
+                    or hashlib.sha256(source.read_bytes()).hexdigest() != OEM_SHAPER_SHA256
+                    or not all(hasattr(shaper, attr) for attr in ('get_shapers', 'disable_shaping', 'enable_shaping'))):
                 return
-            self.shaper = self.printer.lookup_object('input_shaper')
-            if not all(hasattr(self.shaper, attr) for attr in ('get_shapers', 'disable_shaping', 'enable_shaping')):
-                self.shaper = None
-                return
-            self.waveform = runpy.run_path(str(BASE / 'app/prototype/waveform.py'))['note_waveform']
+            self.shaper = shaper
+            self.timer = self.reactor.register_timer(self._watchdog, self.reactor.NEVER)
             self._before_off('PRINT_END', 'printDone')
             self._before_off('CANCEL_PRINT', 'printStopped')
             self.reason = None
-            self.timer = self.reactor.register_timer(self._watchdog, self.reactor.NEVER)
         except Exception:
             logging.exception('Snapphonic Input Shaper compatibility check failed')
-            self.shaper = None
+            self.reason = 'Unsupported OEM Input Shaper implementation'
+
+    def _wants_moment(self, key):
+        if self.reason or key in self.played or self.active or self.playing:
+            return False
+        stats = self.printer.lookup_object('print_stats')
+        if stats.state not in ('printing', 'paused'):
+            return False
+        if key == 'printStopped' and not stats.exception_details and not stats.error_message:
+            return False
+        path = BASE / 'moments.json'
+        return path.is_file() and bool(json.loads(path.read_bytes())['tracks'].get(key))
 
     def _before_off(self, name, key):
         macro = self.printer.lookup_object('gcode_macro ' + name, None)
@@ -63,17 +80,23 @@ class SnapphonicShaper:
         original = template.run_gcode_from_command
 
         def run(context=None):
-            stats = self.printer.lookup_object('print_stats')
-            if (stats.state not in ('printing', 'paused') or
-                    (key == 'printStopped' and not stats.exception_details and not stats.error_message)):
+            try:
+                wanted = self._wants_moment(key)
+            except Exception:
+                logging.exception('Snapphonic skipped the %s melody', key)
+                wanted = False
+            if not wanted:
                 return original(context)
             script = template.render(context)
-            lines = script.splitlines()
-            index = next((i for i, line in enumerate(lines) if line.strip() == 'M84'), None)
+            try:
+                lines = script.splitlines()
+                index = next((i for i, line in enumerate(lines) if line.strip() == 'M84'), None)
+                start_z = self.printer.lookup_object('toolhead').get_position()[2] if index is not None else None
+            except Exception:
+                logging.exception('Snapphonic skipped the %s melody', key)
+                index = None
             if index is None:
                 return self.gcode.run_script_from_command(script)
-            toolhead = self.printer.lookup_object('toolhead')
-            start_z = toolhead.get_position()[2]
             self.gcode.run_script_from_command('\n'.join(lines[:index]))
             self._moment(key, start_z)
             self.gcode.run_script_from_command('\n'.join(lines[index:]))
@@ -81,23 +104,29 @@ class SnapphonicShaper:
         template.run_gcode_from_command = run
 
     def _print_event(self):
-        stats = self.printer.lookup_object('print_stats')
-        state = stats.state
-        if state == 'complete':
-            key = 'printDone'
-        elif state == 'error' or state == 'paused' and (stats.error_message or stats.exception_details):
-            key = 'printStopped'
-        else:
-            return
-        if key in self.played:
-            return
+        try:
+            stats = self.printer.lookup_object('print_stats')
+            state = stats.state
+            if state == 'complete':
+                key = 'printDone'
+            elif state == 'error' or state == 'paused' and (stats.error_message or stats.exception_details):
+                key = 'printStopped'
+            else:
+                return
+            if key in self.played or self.reason:
+                return
 
-        def after_print(eventtime):
-            with self.gcode.get_mutex():
-                if stats.state == state:
-                    self._moment(key)
+            def after_print(eventtime):
+                try:
+                    with self.gcode.get_mutex():
+                        if stats.state == state:
+                            self._moment(key)
+                except Exception:
+                    logging.exception('Snapphonic could not play %s', key)
 
-        self.reactor.register_callback(after_print)
+            self.reactor.register_callback(after_print)
+        except Exception:
+            logging.exception('Snapphonic could not schedule a print melody')
 
     def _moment(self, key, start_z=None):
         path = BASE / 'moments.json'
@@ -267,5 +296,5 @@ class SnapphonicShaper:
         self._restore()
 
 
-def load_config(config):
-    return SnapphonicShaper(config)
+def load_config(config, note_waveform=None):
+    return SnapphonicShaper(config, note_waveform)

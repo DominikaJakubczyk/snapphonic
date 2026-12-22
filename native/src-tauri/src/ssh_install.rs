@@ -17,7 +17,10 @@ use zip::write::SimpleFileOptions;
 use crate::discovery;
 
 const SCRIPT: &str = include_str!("../../../installer/remote.py");
+const BOOT: &str = include_str!("../../../installer/boot.py");
 const DEFAULT_PASSWORD: &str = "snapmaker";
+
+type Session = client::Handle<HostVerifier>;
 
 #[derive(Clone)]
 struct HostVerifier {
@@ -50,6 +53,13 @@ pub struct SshCredentials {
     pub use_default: bool,
     pub username: Option<String>,
     pub password: Option<String>,
+    pub root_password: Option<String>,
+}
+
+impl SshCredentials {
+    pub fn factory() -> Self {
+        Self { use_default: true, username: None, password: None, root_password: None }
+    }
 }
 
 fn trusted_path(app: &tauri::AppHandle) -> Result<PathBuf, String> {
@@ -99,9 +109,9 @@ fn verify_device(ip: &str, serial: Option<&str>) -> Result<discovery::Printer, S
     Ok(printer)
 }
 
-async fn connect(ip: &str, expected: Option<String>) -> Result<(client::Handle<HostVerifier>, String), String> {
+async fn connect(ip: &str, expected: Option<String>) -> Result<(Session, String), String> {
     let seen = Arc::new(Mutex::new(None));
-    let handler = HostVerifier { expected, seen: seen.clone() };
+    let handler = HostVerifier { expected: expected.clone(), seen: seen.clone() };
     let config = Arc::new(client::Config {
         inactivity_timeout: Some(Duration::from_secs(35)),
         keepalive_interval: Some(Duration::from_secs(10)),
@@ -110,7 +120,10 @@ async fn connect(ip: &str, expected: Option<String>) -> Result<(client::Handle<H
     let address = (ip.parse::<Ipv4Addr>().map_err(|_| "native.005".to_string())?, 22);
     let handle = tokio::time::timeout(Duration::from_secs(8), client::connect(config, address, handler))
         .await.map_err(|_| "ssh.timeout".to_string())?
-        .map_err(|_| "ssh.unreachable".to_string())?;
+        .map_err(|_| match seen.lock() {
+            Ok(seen) if expected.is_some() && seen.is_some() && *seen != expected => "ssh.untrusted".to_string(),
+            _ => "ssh.unreachable".to_string(),
+        })?;
     let fingerprint = seen.lock().map_err(|_| "ssh.unavailable".to_string())?
         .clone().ok_or("ssh.unavailable")?;
     Ok((handle, fingerprint))
@@ -194,6 +207,7 @@ fn package() -> Result<Vec<u8>, String> {
         ("snapphonic/loudness.py", include_bytes!("../../../snapphonic/loudness.py")),
         ("snapphonic/manual_map.py", include_bytes!("../../../snapphonic/manual_map.py")),
         ("snapphonic/tuner.py", include_bytes!("../../../snapphonic/tuner.py")),
+        ("snapphonic/klipper_loader.py", include_bytes!("../../../klipper/snapphonic_loader.py")),
         ("snapphonic/klipper_shaper.py", include_bytes!("../../../klipper/snapphonic_shaper.py")),
         ("snapphonic/playback.py", include_bytes!("../../../snapphonic/playback.py")),
         ("prototype/__init__.py", include_bytes!("../../../printer/prototype_init.py")),
@@ -208,8 +222,11 @@ fn package() -> Result<Vec<u8>, String> {
     Ok(archive.finish().map_err(|_| "ssh.package")?.into_inner())
 }
 
-pub async fn manage(app: tauri::AppHandle, ip: String, serial: Option<String>, credentials: SshCredentials, action: String) -> Result<serde_json::Value, String> {
-    manage_inner(app, ip, serial, credentials, action, None).await
+pub async fn manage(app: tauri::AppHandle, ip: String, serial: Option<String>, credentials: SshCredentials, action: String, persistent: bool) -> Result<serde_json::Value, String> {
+    if matches!(action.as_str(), "install" | "uninstall") {
+        return change(app, ip, serial, credentials, action == "install", persistent).await;
+    }
+    request(app, ip, serial, credentials, action, Vec::new()).await
 }
 
 pub async fn calibration(app: tauri::AppHandle, ip: String, serial: Option<String>, action: String, bed_clear: bool) -> Result<serde_json::Value, String> {
@@ -218,11 +235,9 @@ pub async fn calibration(app: tauri::AppHandle, ip: String, serial: Option<Strin
     }
     let payload = if matches!(action.as_str(), "calibration_start" | "calibration_resume") {
         if !bed_clear { return Err("music.clearBed".into()); }
-        Some(br#"{"bed_clear":true}"#.to_vec())
-    } else { None };
-    manage_inner(app, ip, serial,
-        SshCredentials { use_default: true, username: None, password: None },
-        action, payload).await
+        br#"{"bed_clear":true}"#.to_vec()
+    } else { Vec::new() };
+    request(app, ip, serial, SshCredentials::factory(), action, payload).await
 }
 
 pub async fn play(app: tauri::AppHandle, ip: String, serial: Option<String>, song: serde_json::Value, bed_clear: bool) -> Result<serde_json::Value, String> {
@@ -234,60 +249,122 @@ pub async fn play(app: tauri::AppHandle, ip: String, serial: Option<String>, son
     if payload.len() > 1_000_000 {
         return Err("music.invalid".into());
     }
-    manage_inner(app, ip, serial,
-        SshCredentials { use_default: true, username: None, password: None },
-        "music_play".into(), Some(payload)).await
+    request(app, ip, serial, SshCredentials::factory(), "music_play".into(), payload).await
 }
 
 pub async fn moments(app: tauri::AppHandle, ip: String, serial: Option<String>, settings: Option<serde_json::Value>) -> Result<serde_json::Value, String> {
-    let payload = settings.map(|s| serde_json::to_vec(&s)).transpose().map_err(|_| "moments.saveFailed")?;
-    if payload.as_ref().is_some_and(|p| p.len() > 2_000_000) {
+    let payload = settings.map(|s| serde_json::to_vec(&s)).transpose().map_err(|_| "moments.saveFailed")?.unwrap_or_default();
+    if payload.len() > 2_000_000 {
         return Err("moments.saveFailed".into());
     }
-    manage_inner(app, ip, serial,
-        SshCredentials { use_default: true, username: None, password: None },
-        "moments".into(), payload).await
+    request(app, ip, serial, SshCredentials::factory(), "moments".into(), payload).await
 }
 
-async fn manage_inner(app: tauri::AppHandle, ip: String, serial: Option<String>, credentials: SshCredentials, action: String, payload: Option<Vec<u8>>) -> Result<serde_json::Value, String> {
-    if !["inspect", "install", "uninstall", "start", "restart", "calibration", "calibration_start", "calibration_resume", "calibration_stop", "calibration_ping", "session_start", "session_ping", "session_stop", "session_status", "music_play", "music_status", "music_stop", "acoustic", "moments"].contains(&action.as_str()) {
-        return Err("ssh.action".into());
-    }
+async fn trusted_printer(app: &tauri::AppHandle, ip: String, serial: Option<String>) -> Result<(String, String), String> {
     let printer = tokio::task::spawn_blocking(move || verify_device(&ip, serial.as_deref()))
         .await.map_err(|_| "ssh.unavailable".to_string())??;
-    let fingerprint = trusted_keys(&app)?.get(&key_id(&printer)).cloned()
-        .ok_or("ssh.untrusted")?;
-    let user = if credentials.use_default { "lava".to_string() }
-        else { credentials.username.unwrap_or_default() };
-    let password = if credentials.use_default { DEFAULT_PASSWORD.to_string() }
-        else { credentials.password.unwrap_or_default() };
-    if user != "lava" || password.is_empty() || password.len() > 256 {
-        return Err("ssh.credentials".into());
+    let fingerprint = trusted_keys(app)?.get(&key_id(&printer)).cloned().ok_or("ssh.untrusted")?;
+    Ok((printer.ip, fingerprint))
+}
+
+fn user_password(credentials: &SshCredentials) -> Result<String, String> {
+    if credentials.use_default {
+        return Ok(DEFAULT_PASSWORD.into());
     }
-    let (mut handle, _) = connect(&printer.ip, Some(fingerprint)).await
-        .map_err(|_| "ssh.untrusted".to_string())?;
-    let auth = handle.authenticate_password(user, password).await
-        .map_err(|_| "ssh.login".to_string())?;
-    if !auth.success() {
-        return Err("ssh.login".into());
+    match &credentials.password {
+        Some(password) if credentials.username.as_deref() == Some("lava") && (1..=256).contains(&password.len()) => Ok(password.clone()),
+        _ => Err("ssh.credentials".into()),
     }
-    let archive = match action.as_str() {
-        "install" => package()?,
-        _ => Vec::new(),
+}
+
+async fn login(printer: &(String, String), user: &str, passwords: &[&str]) -> Result<Session, String> {
+    let (mut session, _) = connect(&printer.0, Some(printer.1.clone())).await?;
+    for password in passwords {
+        if session.authenticate_password(user, *password).await.map_err(|_| "ssh.login".to_string())?.success() {
+            return Ok(session);
+        }
+    }
+    Err("ssh.login".into())
+}
+
+async fn close(session: Session) {
+    let _ = session.disconnect(Disconnect::ByApplication, "", "English").await;
+}
+
+async fn request(app: tauri::AppHandle, ip: String, serial: Option<String>, credentials: SshCredentials, action: String, payload: Vec<u8>) -> Result<serde_json::Value, String> {
+    if !["inspect", "start", "restart", "calibration", "calibration_start", "calibration_resume", "calibration_stop", "calibration_ping", "session_start", "session_ping", "session_stop", "session_status", "music_play", "music_status", "music_stop", "acoustic", "moments"].contains(&action.as_str()) {
+        return Err("ssh.action".into());
+    }
+    let password = user_password(&credentials)?;
+    let printer = trusted_printer(&app, ip, serial).await?;
+    let session = login(&printer, "lava", &[&password]).await?;
+    let result = run(&session, SCRIPT, &action, payload).await;
+    close(session).await;
+    result
+}
+
+/// Installs or removes the add-on. The lava account owns the program and the printer configuration; only the
+/// boot script that prepares the add-on on every power-on needs root. Everything that could refuse the change
+/// is checked before the first file is touched.
+async fn change(app: tauri::AppHandle, ip: String, serial: Option<String>, credentials: SshCredentials, install: bool, persistent: bool) -> Result<serde_json::Value, String> {
+    let password = user_password(&credentials)?;
+    let printer = trusted_printer(&app, ip, serial).await?;
+    let user = login(&printer, "lava", &[&password]).await?;
+    let before = run(&user, SCRIPT, "inspect", Vec::new()).await?;
+    if before["idle"].as_bool() != Some(true) {
+        return Err("ssh.busy".into());
+    }
+    let addon = &before["addon"];
+    let (script, hook) = (addon["script"].as_str(), addon["hook"].as_bool() == Some(true));
+    let boot = if install {
+        let current = format!("{:x}", Sha256::digest(BOOT));
+        script != Some(current.as_str()) || !hook || persistent && addon["persistent"].as_bool() != Some(true)
+    } else {
+        script.is_some() || hook
     };
-    let digest = if archive.is_empty() { String::new() }
-        else { format!("{:x}", Sha256::digest(&archive)) };
-    let command = format!("python3 -c 'import base64,sys;exec(base64.b64decode(sys.stdin.buffer.readline()))' {action} {digest}");
-    let mut channel = handle.channel_open_session().await.map_err(|_| "ssh.unavailable".to_string())?;
+    let root = if boot {
+        let own = credentials.root_password.as_deref().filter(|own| !own.is_empty());
+        let passwords = own.map_or_else(|| vec![DEFAULT_PASSWORD, password.as_str()], |own| vec![own]);
+        let session = login(&printer, "root", &passwords).await
+            .map_err(|reason| if reason == "ssh.login" { "ssh.rootLogin".to_string() } else { reason })?;
+        if install {
+            run(&session, BOOT, "check", Vec::new()).await?;
+        }
+        Some(session)
+    } else { None };
+    if install {
+        let archive = package()?;
+        run(&user, SCRIPT, &format!("install {:x}", Sha256::digest(&archive)), archive).await?;
+    } else {
+        run(&user, SCRIPT, "uninstall", Vec::new()).await?;
+    }
+    if let Some(session) = root {
+        let action = match (install, persistent) {
+            (true, true) => "install persistent",
+            (true, false) => "install",
+            _ => "remove",
+        };
+        run(&session, BOOT, action, Vec::new()).await?;
+        close(session).await;
+    }
+    let result = run(&user, SCRIPT, "inspect", Vec::new()).await;
+    close(user).await;
+    result
+}
+
+async fn run(session: &Session, program: &str, arguments: &str, input: Vec<u8>) -> Result<serde_json::Value, String> {
+    let action = arguments.split(' ').next().unwrap_or_default();
+    // Restarting Klipper takes about half a minute, and twice that when Klipper refuses the add-on.
+    let seconds = match action { "restart" => 330, "install" | "uninstall" | "remove" => 150, _ => 75 };
+    let limit = if action == "moments" { 2_100_000 } else { 65536 };
+    let command = format!("python3 -c 'import base64,sys;s=base64.b64decode(sys.stdin.buffer.readline());exec(s,{{\"__name__\":\"__main__\",\"SOURCE\":s}})' {arguments}");
+    let mut channel = session.channel_open_session().await.map_err(|_| "ssh.unavailable".to_string())?;
     channel.exec(true, command).await.map_err(|_| "ssh.unavailable".to_string())?;
-    let mut bootstrap = base64::engine::general_purpose::STANDARD.encode(SCRIPT).into_bytes();
+    let mut bootstrap = base64::engine::general_purpose::STANDARD.encode(program).into_bytes();
     bootstrap.push(b'\n');
     channel.data_bytes(bootstrap).await.map_err(|_| "ssh.transfer".to_string())?;
-    if !archive.is_empty() {
-        channel.data_bytes(archive).await.map_err(|_| "ssh.transfer".to_string())?;
-    }
-    if let Some(data) = payload {
-        channel.data_bytes(data).await.map_err(|_| "ssh.transfer".to_string())?;
+    if !input.is_empty() {
+        channel.data_bytes(input).await.map_err(|_| "ssh.transfer".to_string())?;
     }
     channel.eof().await.map_err(|_| "ssh.transfer".to_string())?;
     let mut output = Vec::new();
@@ -297,7 +374,7 @@ async fn manage_inner(app: tauri::AppHandle, ip: String, serial: Option<String>,
         while let Some(message) = channel.wait().await {
             match message {
                 ChannelMsg::Data { data } => {
-                    if output.len() + data.len() > (if action == "moments" { 2_100_000 } else { 65536 }) {
+                    if output.len() + data.len() > limit {
                         return Err("ssh.response".to_string());
                     }
                     output.extend_from_slice(&data);
@@ -314,9 +391,8 @@ async fn manage_inner(app: tauri::AppHandle, ip: String, serial: Option<String>,
         }
         Ok(())
     };
-    tokio::time::timeout(Duration::from_secs(75), wait).await
+    tokio::time::timeout(Duration::from_secs(seconds), wait).await
         .map_err(|_| "ssh.timeout".to_string())??;
-    let _ = handle.disconnect(Disconnect::ByApplication, "", "English").await;
     let text = String::from_utf8(output).map_err(|_| "ssh.response".to_string())?;
     let result: serde_json::Value = text.lines().rev()
         .find(|line| !line.trim().is_empty())

@@ -1,0 +1,38 @@
+name: Publish Snapphonic
+on:
+  push:
+    branches: ['publish-1.*']
+concurrency:
+  group: publish-${{ github.ref }}
+  cancel-in-progress: false
+permissions:
+  contents: write
+jobs:
+  publish:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Verify and publish release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          test "$GITHUB_ACTOR" = DominikaJakubczyk
+          tag="v${GITHUB_REF_NAME#publish-}"
+          GITHUB_REF_NAME="$tag" python scripts/preflight_release.py
+          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag" --jq .object.sha)" = "$(git rev-parse HEAD^)"
+          test "$(gh release view "$tag" --json isDraft --jq .isDraft)" = true
+          sha256sum -c android.sha256
+          gh release upload "$tag" snapphonic-android-arm64.apk --clobber
+          mkdir -p dist/release
+          gh release download "$tag" --dir dist/release
+          python scripts/release_assets.py verify
+          gh release upload "$tag" dist/release/SHA256SUMS --clobber
+          (cd dist/release && sha256sum -c ../../android.sha256)
+          gh release edit "$tag" --notes "" --draft=false --prerelease=false --latest
+          gh release view "$tag" --json body,assets,isDraft,isPrerelease --jq '{body,isDraft,isPrerelease,files:[.assets[].name]}'

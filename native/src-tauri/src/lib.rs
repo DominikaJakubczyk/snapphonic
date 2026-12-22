@@ -73,8 +73,7 @@ async fn home_printer(ip: String, serial: Option<String>) -> Result<serde_json::
 #[tauri::command]
 async fn calibration_status(app: tauri::AppHandle, ip: String, serial: Option<String>) -> Result<serde_json::Value, String> {
     let result = ssh_install::manage(app, ip, serial,
-        ssh_install::SshCredentials { use_default: true, username: None, password: None },
-        "calibration".into()).await?;
+        ssh_install::SshCredentials::factory(), "calibration".into(), false).await?;
     Ok(result.get("calibration").cloned().unwrap_or_else(||
         serde_json::json!({"available": false, "state": "unavailable"})))
 }
@@ -97,8 +96,8 @@ async fn ssh_forget_host(app: tauri::AppHandle, ip: String, serial: Option<Strin
 }
 
 #[tauri::command]
-async fn ssh_manage(app: tauri::AppHandle, ip: String, serial: Option<String>, credentials: ssh_install::SshCredentials, action: String) -> Result<serde_json::Value, String> {
-    let result = ssh_install::manage(app, ip, serial, credentials, action.clone()).await;
+async fn ssh_manage(app: tauri::AppHandle, ip: String, serial: Option<String>, credentials: ssh_install::SshCredentials, action: String, persistent: Option<bool>) -> Result<serde_json::Value, String> {
+    let result = ssh_install::manage(app, ip, serial, credentials, action.clone(), persistent == Some(true)).await;
     if let Err(ref reason) = result { eprintln!("Snapphonic SSH {action} failed: {reason}"); }
     result
 }

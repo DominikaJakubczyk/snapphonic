@@ -131,44 +131,37 @@ pub fn scan() -> Result<Vec<Printer>, String> {
 }
 
 fn subnet_fallback() -> Vec<Printer> {
-    let mut candidates = Vec::new();
-    let mut prefix = None;
-    if let Ok(interfaces) = if_addrs::get_if_addrs() {
-        for iface in interfaces {
-            let label = iface.name.to_lowercase();
-            if ["tun", "docker", "veth", "virbr", "wg", "tailscale", "vmnet"]
-                .iter().any(|name| label.contains(name)) {
-                continue;
-            }
-            if let if_addrs::IfAddr::V4(address) = iface.addr {
-                if !allowed_address(address.ip) || address.netmask != Ipv4Addr::new(255, 255, 255, 0) {
-                    continue;
-                }
-                let octets = address.ip.octets();
-                prefix = Some((octets[0], octets[1], octets[2], octets[3]));
-                break;
-            }
+    let mut addresses = std::collections::BTreeSet::new();
+    let mut local = Vec::new();
+    for iface in if_addrs::get_if_addrs().unwrap_or_default() {
+        let if_addrs::IfAddr::V4(addr) = iface.addr else { continue };
+        local.push(addr.ip);
+        let label = iface.name.to_lowercase();
+        if !allowed_address(addr.ip) || ["tun", "docker", "veth", "virbr", "wg", "tailscale", "vmnet", "vbox", "vethernet"]
+            .iter().any(|name| label.contains(name)) {
+            continue;
         }
+        let mask = u32::from(addr.netmask) | 0xffffff00;
+        let network = u32::from(addr.ip) & mask;
+        let broadcast = network | !mask;
+        addresses.extend((network + 1..broadcast).map(Ipv4Addr::from));
     }
-    let Some((a, b, c, own)) = prefix else { return candidates; };
-    for block in (1..=254_u8).filter(|last| *last != own).collect::<Vec<_>>().chunks(16) {
-        let results: Vec<bool> = std::thread::scope(|scope| {
-            block.iter().map(|last| {
-                let ip = Ipv4Addr::new(a, b, c, *last);
-                scope.spawn(move || {
-                    TcpStream::connect_timeout(&SocketAddr::V4(SocketAddrV4::new(ip, API_PORT)),
-                        Duration::from_millis(140)).is_ok()
-                })
-            }).map(|thread| thread.join().unwrap_or(false)).collect()
+    for ip in local {
+        addresses.remove(&ip);
+    }
+    let ips: Vec<_> = addresses.into_iter().collect();
+    let mut candidates = Vec::new();
+    for block in ips.chunks(24) {
+        std::thread::scope(|scope| {
+            let probes: Vec<_> = block.iter().map(|&ip| scope.spawn(move || {
+                let address = SocketAddr::V4(SocketAddrV4::new(ip, API_PORT));
+                TcpStream::connect_timeout(&address, Duration::from_millis(220)).ok()?;
+                let mut printer = verify(&ip.to_string()).ok()?;
+                printer.source = "lan".into();
+                Some(printer)
+            })).collect();
+            candidates.extend(probes.into_iter().filter_map(|probe| probe.join().ok().flatten()));
         });
-        for (last, open) in block.iter().zip(results) {
-            if open {
-                if let Ok(mut printer) = verify(&Ipv4Addr::new(a, b, c, *last).to_string()) {
-                    printer.source = "lan".into();
-                    candidates.push(printer);
-                }
-            }
-        }
     }
     candidates
 }

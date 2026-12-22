@@ -32,12 +32,6 @@ jobs:
           python3 scripts/preflight_release.py
           git fetch --no-tags origin main
           git merge-base --is-ancestor "$GITHUB_SHA" origin/main
-          if [ "$GITHUB_REF_NAME" = v1.1.28 ]; then
-            old=$(gh api "repos/$GITHUB_REPOSITORY/releases" --jq '.[] | select(.tag_name=="ci-46653743359") | .id')
-            if [ -n "$old" ]; then
-              gh api -X DELETE "repos/$GITHUB_REPOSITORY/releases/$old"
-            fi
-          fi
           if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
             test "$(gh release view "$GITHUB_REF_NAME" --json isDraft --jq '.isDraft')" = "true" || exit 1
           else
@@ -61,7 +55,7 @@ jobs:
             rust: x86_64-unknown-linux-gnu
             bundles: deb,appimage
           - target: macos-arm64
-            runner: macos-15
+            runner: macos-15-intel
             rust: aarch64-apple-darwin
             bundles: dmg
           - target: macos-x64
@@ -115,7 +109,11 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           python scripts/release_assets.py collect ${{ matrix.target }}
-          python scripts/release_assets.py upload
+          for attempt in 1 2 3 4; do
+            python scripts/release_assets.py upload && exit 0
+            sleep 10
+          done
+          exit 1
 
   android:
     needs: prepare
@@ -160,31 +158,21 @@ jobs:
       - name: Configure Android
         run: |
           python scripts/android_manifest.py
-          python scripts/android_signing.py --release
           cd native
           npx tauri icon src-tauri/icon-manifest.json
-      - name: Prepare Android release key
-        env:
-          SNAPPHONIC_ANDROID_KEYSTORE_B64: ${{ secrets.SNAPPHONIC_ANDROID_KEYSTORE_B64 }}
-        run: |
-          test -n "$SNAPPHONIC_ANDROID_KEYSTORE_B64"
-          printf '%s' "$SNAPPHONIC_ANDROID_KEYSTORE_B64" | base64 --decode > "$RUNNER_TEMP/snapphonic-release.keystore"
-          test -s "$RUNNER_TEMP/snapphonic-release.keystore"
-          chmod 600 "$RUNNER_TEMP/snapphonic-release.keystore"
-      - name: Build signed release APK
+      - name: Build APK
         working-directory: native
-        env:
-          SNAPPHONIC_ANDROID_KEY_ALIAS: ${{ secrets.SNAPPHONIC_ANDROID_KEY_ALIAS }}
-          SNAPPHONIC_ANDROID_KEY_PASSWORD: ${{ secrets.SNAPPHONIC_ANDROID_KEY_PASSWORD }}
-          SNAPPHONIC_ANDROID_STORE_PASSWORD: ${{ secrets.SNAPPHONIC_ANDROID_STORE_PASSWORD }}
-          SNAPPHONIC_ANDROID_KEYSTORE_PATH: ${{ runner.temp }}/snapphonic-release.keystore
         run: npx tauri android build --ci --apk --target aarch64
-      - name: Upload APK to draft
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - name: Stage for offline signing
         run: |
-          python scripts/release_assets.py collect android-arm64
-          python scripts/release_assets.py upload
+          set -euo pipefail
+          mapfile -t apk < <(find native/src-tauri/gen/android/app/build/outputs/apk -path '*/release/*.apk')
+          test "${#apk[@]}" = 1
+          cp "${apk[0]}" unsigned.apk
+          sha256sum unsigned.apk
+          git add -f unsigned.apk
+          git -c user.email=41898282+github-actions[bot]@users.noreply.github.com -c user.name=github-actions[bot] commit -m 'Stage Android package'
+          git push origin HEAD:refs/heads/apk-${GITHUB_REF_NAME#v}
 
   printer:
     needs: prepare
@@ -202,24 +190,3 @@ jobs:
           mkdir -p dist/release
           cp dist/snapphonic-u1-*.zip dist/release/
           python3 scripts/release_assets.py upload
-
-  publish:
-    needs: [desktop, android, printer]
-    runs-on: ubuntu-22.04
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-python@v6
-        with:
-          python-version: '3.12'
-      - name: Check release files and publish
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          set -euo pipefail
-          mkdir -p dist/release
-          gh release download "$GITHUB_REF_NAME" --dir dist/release
-          python scripts/release_assets.py verify
-          gh release upload "$GITHUB_REF_NAME" dist/release/SHA256SUMS --clobber
-          gh release edit "$GITHUB_REF_NAME" --draft=false --prerelease=false --notes "" --latest

@@ -12,7 +12,7 @@ SOURCE = (ROOT / 'native/src-tauri/src/ssh_install.rs').read_text(encoding='utf-
 FILES = re.findall(r'\("([^"]+)",\s*include_bytes!\("../../../([^"]+)"\)\)', SOURCE)
 REQUIRED = {
     'snapphonic/__init__.py', 'snapphonic/serve.py', 'snapphonic/library.py',
-    'snapphonic/calibration_status.py', 'snapphonic/session.py', 'snapphonic/engine.py', 'snapphonic/profile_builder.py', 'snapphonic/spectrum.py', 'snapphonic/acoustic_probe.py', 'snapphonic/acoustic.py', 'snapphonic/combination.py', 'snapphonic/acoustic_reference.json', 'snapphonic/loudness_reference.json', 'snapphonic/loudness.py', 'snapphonic/manual_map.py', 'snapphonic/tuner.py', 'snapphonic/playback.py', 'snapphonic/klipper_shaper.py', 'snapphonic/version.json',
+    'snapphonic/calibration_status.py', 'snapphonic/session.py', 'snapphonic/engine.py', 'snapphonic/profile_builder.py', 'snapphonic/spectrum.py', 'snapphonic/acoustic_probe.py', 'snapphonic/acoustic.py', 'snapphonic/combination.py', 'snapphonic/acoustic_reference.json', 'snapphonic/loudness_reference.json', 'snapphonic/loudness.py', 'snapphonic/manual_map.py', 'snapphonic/tuner.py', 'snapphonic/playback.py', 'snapphonic/klipper_loader.py', 'snapphonic/klipper_shaper.py', 'snapphonic/version.json',
     'prototype/__init__.py', 'prototype/waveform.py', 'tools/manual_keyboard.py', 'tools/manual_keyboard.html',
     'studio/index.html', 'studio/app.js', 'studio/locales/bundle.js',
     'studio/acoustic-reference.js', 'studio/acoustic-strings.js', 'studio/acoustic-model.js', 'studio/acoustic-ui.js', 'studio/acoustic.css',

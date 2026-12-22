@@ -23,92 +23,48 @@ BASE = STORAGE / 'snapphonic'
 APP = BASE / 'app'
 PID = BASE / 'server.pid'
 MARK = 'snapphonic-managed-v1'
-PLUGIN = Path('/home/lava/klipper/klippy/extras/snapphonic_shaper.py')
-KLIPPER_CFG = STORAGE / 'config/printer.cfg'
-PLUGIN_CFG = STORAGE / 'config/snapphonic_shaper.cfg'
-LEGACY_PLUGIN_CFG = STORAGE / 'config/bespok3d/klipper/snapphonic_shaper.cfg'
-PLUGIN_CFG_DATA = b'[snapphonic_shaper]\n'
-PLUGIN_INCLUDE = b'\n# snapphonic-managed-v1\n[include snapphonic_shaper.cfg]\n'
-SHAPER_VERSION = '1.0.5'
-
-
-def plugin_status():
-    try:
-        with urllib.request.urlopen('http://127.0.0.1:7125/printer/objects/query?snapphonic_shaper', timeout=3) as response:
-            data = json.load(response)['result']['status'].get('snapphonic_shaper', {})
-        return {'version': data.get('version'), 'supported': data.get('supported') is True, 'active': data.get('active') is True,
-                'reason': data.get('reason')}
-    except (OSError, ValueError, KeyError, TypeError):
-        return {'version': None, 'supported': False, 'active': False, 'reason': 'Module requires Klipper restart'}
-
-
-def plugin_validate(source, previous=None):
-    if (not PLUGIN.parent.is_dir() or PLUGIN.parent.is_symlink()
-            or not KLIPPER_CFG.is_file() or KLIPPER_CFG.is_symlink()
-            or PLUGIN_CFG.parent.is_symlink()):
-        raise RuntimeError('No verified Klipper addon include path')
-    config = KLIPPER_CFG.read_bytes()
-    if (config.count(PLUGIN_INCLUDE) > 1 or
-            config.count(b'[include snapphonic_shaper.cfg]') != config.count(PLUGIN_INCLUDE)):
-        raise RuntimeError('Existing Klipper config does not belong to Snapphonic')
-    if (PLUGIN.exists() or PLUGIN.is_symlink()) and (PLUGIN.is_symlink() or not PLUGIN.is_file()
-            or PLUGIN.read_bytes() not in (source, previous)):
-        raise RuntimeError('Existing Klipper module does not belong to Snapphonic')
-    if (PLUGIN_CFG.exists() or PLUGIN_CFG.is_symlink()) and (PLUGIN_CFG.is_symlink()
-            or not PLUGIN_CFG.is_file() or PLUGIN_CFG.read_bytes() != PLUGIN_CFG_DATA):
-        raise RuntimeError('Existing Klipper config does not belong to Snapphonic')
-    if (LEGACY_PLUGIN_CFG.exists() or LEGACY_PLUGIN_CFG.is_symlink()) and (
-            LEGACY_PLUGIN_CFG.is_symlink() or not LEGACY_PLUGIN_CFG.is_file()
-            or LEGACY_PLUGIN_CFG.read_bytes() != PLUGIN_CFG_DATA):
-        raise RuntimeError('Existing Klipper config does not belong to Snapphonic')
-
-
-def plugin_sync(source):
-    for path, data in ((PLUGIN, source), (PLUGIN_CFG, PLUGIN_CFG_DATA)):
-        if path.is_file() and path.read_bytes() == data:
-            continue
-        temp = path.parent / ('.snapphonic-' + uuid.uuid4().hex)
-        try:
-            with temp.open('xb') as file:
-                file.write(data)
-                file.flush()
-                os.fsync(file.fileno())
-            os.replace(temp, path)
-        finally:
-            temp.unlink(missing_ok=True)
-    config = KLIPPER_CFG.read_bytes()
-    if PLUGIN_INCLUDE not in config:
-        temp = KLIPPER_CFG.parent / ('.snapphonic-' + uuid.uuid4().hex)
-        try:
-            with temp.open('xb') as file:
-                file.write(config + PLUGIN_INCLUDE)
-                file.flush()
-                os.fsync(file.fileno())
-            os.chmod(temp, KLIPPER_CFG.stat().st_mode & 0o777)
-            os.replace(temp, KLIPPER_CFG)
-        finally:
-            temp.unlink(missing_ok=True)
-    if LEGACY_PLUGIN_CFG.is_file() and LEGACY_PLUGIN_CFG.read_bytes() == PLUGIN_CFG_DATA:
-        LEGACY_PLUGIN_CFG.unlink()
-
-
-def plugin_remove():
-    config = KLIPPER_CFG.read_bytes()
-    if PLUGIN_INCLUDE in config:
-        temp = KLIPPER_CFG.parent / ('.snapphonic-' + uuid.uuid4().hex)
-        try:
-            with temp.open('xb') as file:
-                file.write(config.replace(PLUGIN_INCLUDE, b'', 1))
-                file.flush()
-                os.fsync(file.fileno())
-            os.chmod(temp, KLIPPER_CFG.stat().st_mode & 0o777)
-            os.replace(temp, KLIPPER_CFG)
-        finally:
-            temp.unlink(missing_ok=True)
-    PLUGIN_CFG.unlink(missing_ok=True)
-    if LEGACY_PLUGIN_CFG.is_file() and LEGACY_PLUGIN_CFG.read_bytes() == PLUGIN_CFG_DATA:
-        LEGACY_PLUGIN_CFG.unlink()
-    PLUGIN.unlink(missing_ok=True)
+MOONRAKER = 'http://127.0.0.1:7125'
+CONFIG_DIR = STORAGE / 'config'
+CONFIG_NAMES = ('printer.cfg', 'printer_v2.cfg')
+# Klipper loads modules only from its own directory, which belongs to the root file system that the U1 resets
+# on every boot. The persistent printer configuration therefore only keeps an optional wildcard include, and
+# the boot script fills the add-on directory in /run with verified files before Klipper starts. A printer
+# without that script, after a firmware update or with damaged files starts without the add-on.
+EXTRAS = Path('/home/lava/klipper/klippy/extras')
+ADDON = EXTRAS / 'snapphonic_addon'
+RUN = Path('/run/snapphonic')
+PACKAGE = RUN / 'klipper'
+BOOT = Path('/etc/init.d/S59snapphonic')
+BOOT_HOOK = Path('/etc/default/chrony')
+PERSISTENT = Path('/oem/.debug')
+ADVANCED = (STORAGE / '.fluidd', Path('/oem/.factory'))
+ADDON_FILES = (('snapphonic/klipper_loader.py', '__init__.py'), ('snapphonic/klipper_shaper.py', 'shaper.py'),
+               ('prototype/waveform.py', 'waveform.py'))
+INCLUDE = b'[include /home/lava/klipper/klippy/extras/snapphonic_addon/*.cfg]'
+INCLUDE_BLOCK = b'\n# snapphonic-managed-v2\n' + INCLUDE + b'\n'
+INCLUDE_LINES = re.compile(rb'(?m)^(?:#[ \t]*snapphonic-managed-v2[ \t]*\r?\n)?' + re.escape(INCLUDE) + rb'[ \t]*(?:\r?\n|\Z)')
+AUTOSAVE = re.compile(rb'(?m)^#\*# <-+ SAVE_CONFIG -+>')
+# Snapphonic 1.1.28 and older required the module in printer.cfg, so Klipper stopped after every power-on.
+LEGACY_INCLUDE = b'\n# snapphonic-managed-v1\n[include snapphonic_shaper.cfg]\n'
+LEGACY_LINES = re.compile(rb'(?m)^(?:#[ \t]*snapphonic-managed-v1[ \t]*\r?\n)?\[include snapphonic_shaper\.cfg\][ \t]*(?:\r?\n|\Z)')
+LEGACY_MODULE = EXTRAS / 'snapphonic_shaper.py'
+LEGACY_MODULES = ('0bc2b60aa9ad0859ec1480e089a2955a978e6cc592e0ca5242a6057a1754574c',
+                  '6c3805d3309dce323c5d957d294419c7a245bfb4c7d1f3eefe8c4dc961e4b794')
+LEGACY_CFG_DATA = b'[snapphonic_shaper]\n'
+LEGACY_CFGS = (CONFIG_DIR / 'snapphonic_shaper.cfg', CONFIG_DIR / 'bespok3d/klipper/snapphonic_shaper.cfg')
+SHAPER_VERSION = '1.1.0'
+REQUIRED_FILES = {
+    'prototype/waveform.py', 'snapphonic/__init__.py', 'snapphonic/acoustic.py',
+    'snapphonic/acoustic_reference.json', 'snapphonic/calibration_status.py', 'snapphonic/combination.py',
+    'snapphonic/engine.py', 'snapphonic/klipper_loader.py', 'snapphonic/klipper_shaper.py', 'snapphonic/library.py',
+    'snapphonic/loudness.py', 'snapphonic/loudness_reference.json', 'snapphonic/manual_map.py',
+    'snapphonic/playback.py', 'snapphonic/profile_builder.py', 'snapphonic/serve.py', 'snapphonic/session.py',
+    'snapphonic/spectrum.py', 'snapphonic/tuner.py', 'snapphonic/version.json', 'studio/acoustic-model.js', 'studio/acoustic-reference.js',
+    'studio/acoustic-strings.js', 'studio/acoustic-ui.js', 'studio/acoustic.css', 'studio/app.js',
+    'studio/assets/app-icon.png', 'studio/index.html', 'studio/locales/bundle.js', 'tools/manual_keyboard.html',
+    'tools/manual_keyboard.py',
+}
+PROGRAM = {'installation.json', 'prototype', 'snapphonic', 'studio', 'tools'}
 
 
 def report(**data):
@@ -119,31 +75,52 @@ def regular_dir(path):
     return path.is_dir() and not path.is_symlink()
 
 
-def owned_server():
+def json_file(path):
+    return json.loads(path.read_text(encoding='utf-8'))
+
+
+def query(path, timeout=3):
+    with urllib.request.urlopen(MOONRAKER + path, timeout=timeout) as response:
+        return json.load(response)['result']
+
+
+def plugin_status():
     try:
-        data = json.loads(PID.read_text(encoding='ascii'))
-        pid = data['pid']
-        if type(pid) is not int or pid < 2 or not isinstance(data['start'], str):
-            return None
-        proc = Path('/proc') / str(pid)
-        stat = (proc / 'stat').read_text(encoding='ascii').rsplit(')', 1)[1].split()
-        if stat[0] == 'Z' or stat[19] != data['start'] or proc.stat().st_uid != os.geteuid():
-            return None
-        command = (proc / 'cmdline').read_bytes().replace(b'\0', b' ')
-        if (b'-m snapphonic.serve' in command
-                and (proc / 'cwd').resolve(strict=True) == APP.resolve(strict=True)):
-            return pid
-    except (OSError, ValueError, KeyError, TypeError, IndexError):
-        pass
-    return None
+        data = query('/printer/objects/query?snapphonic_shaper')['status'].get('snapphonic_shaper')
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        data = None
+    if not isinstance(data, dict):
+        return {'version': None, 'supported': False, 'active': False, 'reason': 'Module requires Klipper restart'}
+    version = data.get('version')
+    return {'version': version if isinstance(version, str) else None, 'supported': data.get('supported') is True,
+            'active': data.get('active') is True, 'reason': data.get('reason')}
+
+
+def klipper_status():
+    try:
+        status = query('/printer/objects/query?webhooks&print_stats&virtual_sdcard')['status']
+        return status if isinstance(status, dict) else {}
+    except (OSError, ValueError, KeyError, TypeError):
+        return {}
+
+
+def klipper_state(status):
+    return (status.get('webhooks') or {}).get('state')
+
+
+def addon_error(status):
+    # Klipper stopped while reading its configuration and names Snapphonic as the reason. It never connected
+    # to the motor and heater boards, so nothing can move or heat. Any other error still blocks every change.
+    hooks, stats, card = (status.get(name) or {} for name in ('webhooks', 'print_stats', 'virtual_sdcard'))
+    return (hooks.get('state') == 'error' and 'snapphonic' in str(hooks.get('state_message')).lower()
+            and stats.get('state', 'standby') not in ('printing', 'paused') and not card.get('is_active'))
 
 
 def idle():
-    url = ('http://127.0.0.1:7125/printer/objects/query?'
+    url = ('/printer/objects/query?'
            'webhooks&print_stats&idle_timeout&motion_report&virtual_sdcard&pause_resume&heater_bed&extruder&extruder1&extruder2&extruder3')
     try:
-        with urllib.request.urlopen(url, timeout=3) as response:
-            data = json.load(response)['result']['status']
+        data = query(url)['status']
         if plugin_status()['active']:
             return False
         pid = owned_server()
@@ -166,32 +143,79 @@ def idle():
         return False
 
 
-def installed():
+def sha256(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def sync_dir(path):
     try:
-        if not regular_dir(APP):
-            return False
-        data = json.loads((APP / 'installation.json').read_text(encoding='utf-8'))
-        return data.get('owner') == MARK and data.get('state', 'ready') == 'ready'
+        descriptor = os.open(path, os.O_RDONLY | getattr(os, 'O_DIRECTORY', 0))
+    except OSError:
+        return
+    try:
+        os.fsync(descriptor)
+    except OSError:
+        pass
+    finally:
+        os.close(descriptor)
+
+
+def write_atomic(path, data, mode=None):
+    temp = path.parent / ('.snapphonic-' + uuid.uuid4().hex)
+    try:
+        with temp.open('xb') as file:
+            file.write(data)
+            file.flush()
+            os.fsync(file.fileno())
+        os.chmod(temp, path.stat().st_mode & 0o777 if mode is None else mode)
+        os.replace(temp, path)
+    finally:
+        temp.unlink(missing_ok=True)
+    sync_dir(path.parent)
+
+
+def owned_server():
+    try:
+        data = json.loads(PID.read_text(encoding='ascii'))
+        pid = data['pid']
+        if type(pid) is not int or pid < 2 or not isinstance(data['start'], str):
+            return None
+        proc = Path('/proc') / str(pid)
+        stat = (proc / 'stat').read_text(encoding='ascii').rsplit(')', 1)[1].split()
+        if stat[0] == 'Z' or stat[19] != data['start'] or proc.stat().st_uid != os.geteuid():
+            return None
+        command = (proc / 'cmdline').read_bytes().replace(b'\0', b' ')
+        if (b'-m snapphonic.serve' in command
+                and (proc / 'cwd').resolve(strict=True) == APP.resolve(strict=True)):
+            return pid
+    except (OSError, ValueError, KeyError, TypeError, IndexError):
+        pass
+    return None
+
+
+def manifest(root=APP):
+    path = root / 'installation.json'
+    try:
+        data = json_file(path) if regular_dir(root) and path.is_file() and not path.is_symlink() else None
     except (OSError, ValueError):
-        return False
+        return None
+    if isinstance(data, dict) and data.get('owner') == MARK and isinstance(data.get('files'), list):
+        return data
+    return None
+
+
+def installed():
+    return (manifest() or {'state': None}).get('state', 'ready') == 'ready'
 
 
 def installation_version():
-    if not installed():
-        return None
-    try:
-        version = json.loads((APP / 'installation.json').read_text(encoding='utf-8')).get('version')
-        return version if isinstance(version, str) and re.fullmatch(r'1\.\d+\.\d+', version) else None
-    except (OSError, ValueError):
-        return None
+    version = manifest().get('version') if installed() else None
+    return version if isinstance(version, str) and re.fullmatch(r'1\.\d+\.\d+', version) else None
 
 
 def check_owned_files(root=APP):
-    marker = root / 'installation.json'
-    if not regular_dir(root) or marker.is_symlink() or not marker.is_file():
-        raise RuntimeError('Unrecognized Snapphonic installation')
-    data = json.loads(marker.read_text(encoding='utf-8'))
-    if data.get('owner') != MARK or not isinstance(data.get('files'), list):
+    # A power loss can damage the manifest. The directory still holds only program files, never the owner's data.
+    if manifest(root) is None and not (regular_dir(root) and {path.name for path in root.iterdir()} <= PROGRAM):
         raise RuntimeError('Unrecognized Snapphonic installation')
 
 
@@ -237,82 +261,194 @@ def serve():
     raise RuntimeError('Snapphonic service could not start')
 
 
+# --- Klipper configuration ---------------------------------------------------------------------
+
+def config_files():
+    return [CONFIG_DIR / name for name in CONFIG_NAMES]
+
+
+def read_config(path):
+    if path.is_symlink() or path.exists() and not path.is_file():
+        raise RuntimeError('Unsafe Klipper config path')
+    return path.read_bytes() if path.exists() else None
+
+
+def without_addon(data):
+    for block in (LEGACY_INCLUDE, INCLUDE_BLOCK):
+        data = data.replace(block, b'')
+    return INCLUDE_LINES.sub(b'', LEGACY_LINES.sub(b'', data))
+
+
+def with_addon(data):
+    # Before the SAVE_CONFIG block, because Klipper ignores that block when anything follows it.
+    data = without_addon(data)
+    match = AUTOSAVE.search(data)
+    position = match.start() if match else len(data)
+    return data[:position] + INCLUDE_BLOCK + data[position:]
+
+
+def foreign_reference(data):
+    return re.search(rb'(?im)^[ \t]*\[[ \t]*(?:snapphonic_|include[^\]\r\n]*snapphonic)', without_addon(data)) is not None
+
+
+def active_config():
+    try:
+        path = Path(query('/printer/info')['config_file'])
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    return CONFIG_DIR / path.name if path.name in CONFIG_NAMES else None
+
+
+def check_configs():
+    if CONFIG_DIR.is_symlink() or not CONFIG_DIR.is_dir() or not regular_dir(EXTRAS):
+        raise RuntimeError('No verified Klipper addon include path')
+    active = active_config()
+    if active is None or read_config(active) is None:
+        raise RuntimeError('No verified Klipper addon include path')
+    for path in config_files():
+        data = read_config(path)
+        if data is not None and foreign_reference(data):
+            raise RuntimeError('Existing Klipper config does not belong to Snapphonic')
+    return active
+
+
+def set_include(active):
+    for path in config_files():
+        data = read_config(path)
+        if data is None:
+            continue
+        wanted = with_addon(data) if path == active else without_addon(data)
+        if wanted != data:
+            write_atomic(path, wanted)
+
+
+def remove_legacy():
+    # Klipper cannot start with this include once the U1 has reset its root file system, so it never stays.
+    for path in config_files():
+        data = path.read_bytes() if path.is_file() and not path.is_symlink() else b''
+        clean = LEGACY_LINES.sub(b'', data.replace(LEGACY_INCLUDE, b''))
+        if clean != data:
+            write_atomic(path, clean)
+    for path in LEGACY_CFGS:
+        if path.is_file() and not path.is_symlink() and path.read_bytes() == LEGACY_CFG_DATA:
+            path.unlink()
+            sync_dir(path.parent)
+    if LEGACY_MODULE.is_file() and not LEGACY_MODULE.is_symlink() and sha256(LEGACY_MODULE.read_bytes()) in LEGACY_MODULES:
+        LEGACY_MODULE.unlink()
+        sync_dir(EXTRAS)
+
+
+# --- Klipper add-on ----------------------------------------------------------------------------
+
+def addon_status():
+    try:
+        hashes = manifest()['sha256']
+        ready = (os.readlink(ADDON) == str(PACKAGE) and (PACKAGE / 'addon.cfg').is_file()
+                 and all(sha256((PACKAGE / target).read_bytes()) == hashes[name] for name, target in ADDON_FILES))
+    except (OSError, ValueError, KeyError, TypeError):
+        ready = False
+    try:
+        script = sha256(BOOT.read_bytes())
+    except OSError:
+        script = None
+    try:
+        hook = b'# snapphonic-managed-boot begin\n' in BOOT_HOOK.read_bytes()
+    except OSError:
+        hook = False
+    active = active_config()
+    included = active is not None and active.is_file() and INCLUDE in active.read_bytes()
+    persistent = PERSISTENT.is_file()
+    advanced = any(path.is_file() for path in ADVANCED)
+    return {'ready': ready, 'script': script, 'hook': hook, 'persistent': persistent, 'advanced': advanced,
+            'automatic': ready and script is not None and hook and included and persistent and advanced}
+
+
+def publish_addon():
+    # The boot script does the same before every start of Klipper. Until it is installed, root runs it.
+    if BOOT.is_file() and regular_dir(RUN) and os.access(RUN, os.W_OK | os.X_OK):
+        try:
+            subprocess.run([str(BOOT), 'start'], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                           stderr=subprocess.DEVNULL, timeout=40, check=False)
+        except (OSError, subprocess.SubprocessError):
+            pass
+
+
+def withdraw_addon():
+    if PACKAGE.exists():
+        old = RUN / ('.old-' + uuid.uuid4().hex)
+        os.rename(PACKAGE, old)
+        shutil.rmtree(old, ignore_errors=True)
+
+
+def block_addon():
+    # Klipper refused to start with the add-on: keep it out, also after a restart, until the next installation.
+    withdraw_addon()
+    write_atomic(APP / 'installation.json', json.dumps(dict(manifest(), blocked=True)).encode('utf-8'))
+
+
+# --- Installation ------------------------------------------------------------------------------
+
+def discard(path):
+    removed = BASE / ('.removed-' + uuid.uuid4().hex)
+    os.replace(path, removed)
+    shutil.rmtree(removed, ignore_errors=True)
+
+
+def leftovers(kind):
+    paths = [path for path in BASE.iterdir() if re.fullmatch(r'\.%s-[0-9a-f]{32}' % kind, path.name)]
+    if any(not regular_dir(path) for path in paths):
+        raise RuntimeError('Installation needs manual recovery')
+    return paths
+
 
 def recover():
+    # Klipper needs none of these files to start, so an interrupted operation is only finished or undone here.
     if not regular_dir(BASE):
         return
-    backups = [path for path in BASE.iterdir()
-               if re.fullmatch(r'\.backup-[0-9a-f]{32}', path.name)]
-    if len(backups) > 1 or any(not regular_dir(path) for path in backups):
-        raise RuntimeError('Installation needs manual recovery')
-    backup = backups[0] if backups else None
-    stage_dirs = [path for path in BASE.iterdir()
-                  if re.fullmatch(r'\.stage-[0-9a-f]{32}', path.name)]
-    removed_dirs = [path for path in BASE.iterdir()
-                    if re.fullmatch(r'\.removed-[0-9a-f]{32}', path.name)]
-    if any(not regular_dir(path) for path in stage_dirs + removed_dirs):
-        raise RuntimeError('Installation needs manual recovery')
-    for path in stage_dirs + removed_dirs:
+    for path in leftovers('stage') + leftovers('removed'):
         shutil.rmtree(path)
-    if APP.exists() or APP.is_symlink():
-        if not regular_dir(APP):
-            raise RuntimeError('Unsafe installation directory')
-        state = json.loads((APP / 'installation.json').read_text(encoding='utf-8')).get('state', 'ready')
-        check_owned_files()
-        if state == 'pending':
-            next_plugin = (APP / 'snapphonic/klipper_shaper.py').read_bytes()
-            if backup:
-                check_owned_files(backup)
-                previous_plugin = (backup / 'snapphonic/klipper_shaper.py').read_bytes()
-                plugin_validate(previous_plugin, next_plugin)
-            else:
-                plugin_validate(next_plugin, next_plugin)
-            stop()
-            if backup:
-                plugin_sync(previous_plugin)
-            else:
-                plugin_remove()
-            removed = BASE / ('.removed-' + uuid.uuid4().hex)
-            os.replace(APP, removed)
-            if backup:
-                os.replace(backup, APP)
-            shutil.rmtree(removed)
-            if backup:
-                try:
-                    serve()
-                except (OSError, RuntimeError):
-                    pass
-            return
-        if state != 'ready':
-            raise RuntimeError('Installation needs manual recovery')
-        if backup:
-            check_owned_files(backup)
-            removed = BASE / ('.removed-' + uuid.uuid4().hex)
-            os.replace(backup, removed)
-            try:
-                shutil.rmtree(removed)
-            except OSError:
-                pass
-    elif backup:
-        check_owned_files(backup)
+    for path in (*BASE.iterdir(), *(CONFIG_DIR.iterdir() if CONFIG_DIR.is_dir() else ())):
+        if re.fullmatch(r'\.snapphonic-[0-9a-f]{32}', path.name) and path.is_file():
+            path.unlink()
+    if APP.is_symlink() or APP.exists() and not regular_dir(APP):
+        raise RuntimeError('Unsafe installation directory')
+    backups = leftovers('backup')
+    present = [APP, *backups] if APP.exists() else backups
+    for path in present:
+        check_owned_files(path)
+    if installed():
+        for path in backups:
+            discard(path)
+        return
+    usable = [path for path in backups if manifest(path)]
+    if len(usable) > 1 or (manifest() or {'state': 'pending'}).get('state') != 'pending':
+        raise RuntimeError('Installation needs manual recovery')
+    if present:
         stop()
-        os.replace(backup, APP)
+    for path in present:
+        if path not in usable:
+            discard(path)
+    if not usable:
+        set_include(None)
+        return
+    os.replace(usable[0], APP)
+    sync_dir(BASE)
+    publish_addon()
+    try:
         serve()
+    except (OSError, RuntimeError):
+        pass
 
 
+def write_new(path, data):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open('xb') as file:
+        file.write(data)
+        file.flush()
+        os.fsync(file.fileno())
 
-def install(digest):
-    if not idle():
-        raise RuntimeError('Printer is not idle or heaters are active')
-    if sys.version_info < (3, 11):
-        raise RuntimeError('Python 3.11 or newer is required')
-    if (APP.exists() or APP.is_symlink()) and not installed():
-        raise RuntimeError('Existing app directory is not managed by Snapphonic')
-    previous = APP.exists()
-    if previous:
-        check_owned_files()
-    if shutil.disk_usage(BASE).free < 24_000_000:
-        raise RuntimeError('Insufficient free space')
+
+def read_package(digest):
     payload = sys.stdin.buffer.read(8_000_001)
     if len(payload) > 8_000_000 or hashlib.sha256(payload).hexdigest() != digest:
         raise RuntimeError('Invalid package integrity')
@@ -328,194 +464,172 @@ def install(digest):
                        or archive.getinfo(name).file_size > 2_000_000
                        for name in names)):
             raise RuntimeError('Unexpected package content')
-        if not {'snapphonic/__init__.py', 'snapphonic/serve.py',
-                'snapphonic/library.py', 'snapphonic/calibration_status.py', 'snapphonic/session.py',
-                'snapphonic/engine.py', 'snapphonic/profile_builder.py', 'snapphonic/spectrum.py', 'snapphonic/acoustic.py', 'snapphonic/combination.py', 'snapphonic/acoustic_reference.json', 'snapphonic/loudness_reference.json', 'snapphonic/loudness.py', 'snapphonic/manual_map.py', 'snapphonic/tuner.py', 'snapphonic/playback.py', 'snapphonic/klipper_shaper.py', 'prototype/waveform.py',
-                'snapphonic/version.json', 'tools/manual_keyboard.py', 'tools/manual_keyboard.html',
-                'studio/index.html', 'studio/app.js', 'studio/locales/bundle.js',
-                'studio/acoustic-reference.js', 'studio/acoustic-strings.js',
-                'studio/acoustic-model.js', 'studio/acoustic-ui.js', 'studio/acoustic.css',
-                'studio/assets/app-icon.png'} <= set(names):
+        if not REQUIRED_FILES <= set(names):
             raise RuntimeError('Incomplete Snapphonic package')
-        package_info = json.loads(archive.read('snapphonic/version.json'))
-        version = package_info.get('version')
-        if (not isinstance(version, str) or not re.fullmatch(r'1\.\d+\.\d+', version)
-                or package_info.get('api_version') != 1):
-            raise RuntimeError('Invalid Snapphonic version')
-        previous_plugin = (APP / 'snapphonic/klipper_shaper.py').read_bytes() if previous and (APP / 'snapphonic/klipper_shaper.py').is_file() else None
-        next_plugin = archive.read('snapphonic/klipper_shaper.py')
-        plugin_validate(next_plugin, previous_plugin)
-        if previous:
-            old_version = installation_version()
-            if old_version is None:
-                raise RuntimeError('Unknown installed Snapphonic version')
-            proposed = tuple(map(int, version.split('.')))
-            installed_version = tuple(map(int, old_version.split('.')))
-            if proposed < installed_version:
-                raise RuntimeError('Snapphonic downgrade is blocked')
-        stage = BASE / ('.stage-' + uuid.uuid4().hex)
-        backup = BASE / ('.backup-' + uuid.uuid4().hex)
+        files = {name: archive.read(name) for name in names}
+    package_info = json.loads(files['snapphonic/version.json'])
+    version = package_info.get('version')
+    if (not isinstance(version, str) or not re.fullmatch(r'1\.\d+\.\d+', version)
+            or package_info.get('api_version') != 1):
+        raise RuntimeError('Invalid Snapphonic version')
+    return files, version
+
+
+def install(digest):
+    if sys.version_info < (3, 11):
+        raise RuntimeError('Python 3.11 or newer is required')
+    if (APP.exists() or APP.is_symlink()) and not installed():
+        raise RuntimeError('Existing app directory is not managed by Snapphonic')
+    previous = APP.exists()
+    if previous:
+        check_owned_files()
+    if shutil.disk_usage(BASE).free < 24_000_000:
+        raise RuntimeError('Insufficient free space')
+    files, version = read_package(digest)
+    if previous:
+        old_version = installation_version()
+        if old_version is None:
+            raise RuntimeError('Unknown installed Snapphonic version')
+        if tuple(map(int, version.split('.'))) < tuple(map(int, old_version.split('.'))):
+            raise RuntimeError('Snapphonic downgrade is blocked')
+    active = check_configs()
+    stage = BASE / ('.stage-' + uuid.uuid4().hex)
+    backup = BASE / ('.backup-' + uuid.uuid4().hex)
+    info = {'owner': MARK, 'version': version, 'checksum': digest, 'installed_at': int(time.time()),
+            'files': list(files), 'sha256': {name: sha256(data) for name, data in files.items()}, 'state': 'pending'}
+    stopped = False
+    try:
         stage.mkdir(mode=0o700)
-        moved = False
-        stopped = False
-        plugin_backup = {path: path.read_bytes() if path.is_file() else None
-                         for path in (PLUGIN, PLUGIN_CFG, KLIPPER_CFG, LEGACY_PLUGIN_CFG)}
-        try:
-            for name in names:
-                target = stage / name
-                target.parent.mkdir(parents=True, exist_ok=True)
-                with archive.open(name) as source, target.open('xb') as dest:
-                    shutil.copyfileobj(source, dest)
-            manifest = {'owner': MARK, 'version': version, 'checksum': digest,
-                        'installed_at': int(time.time()), 'files': names, 'state': 'pending'}
-            (stage / 'installation.json').write_text(json.dumps(manifest), encoding='utf-8')
-            if not idle():
-                raise RuntimeError('Printer is not idle or heaters are active')
-            stop()
-            stopped = True
-            if previous:
-                os.replace(APP, backup)
-            os.replace(stage, APP)
-            moved = True
-            serve()
-            plugin_sync(next_plugin)
-            manifest['state'] = 'ready'
-            marker = APP / 'installation.json'
-            temporary = APP / '.installation.tmp'
-            with temporary.open('w', encoding='utf-8') as file:
-                json.dump(manifest, file)
-                file.flush()
-                os.fsync(file.fileno())
-            os.replace(temporary, marker)
-        except Exception:
-            for path, old in plugin_backup.items():
-                if old is None:
-                    path.unlink(missing_ok=True)
-                else:
-                    temp = path.parent / ('.snapphonic-rollback-' + uuid.uuid4().hex)
-                    try:
-                        temp.write_bytes(old)
-                        if path == KLIPPER_CFG:
-                            os.chmod(temp, path.stat().st_mode & 0o777)
-                        os.replace(temp, path)
-                    finally:
-                        temp.unlink(missing_ok=True)
-            retired = None
-            if moved:
+        for name, data in files.items():
+            write_new(stage / name, data)
+        write_new(stage / 'installation.json', json.dumps(info).encode('utf-8'))
+        for folder in {stage, *(path for path in stage.rglob('*') if path.is_dir())}:
+            sync_dir(folder)
+        if not changeable():
+            raise RuntimeError('Printer is not idle or heaters are active')
+        stop()
+        stopped = True
+        if previous:
+            os.replace(APP, backup)
+        os.replace(stage, APP)
+        sync_dir(BASE)
+        serve()
+        set_include(active)
+        info['state'] = 'ready'
+        write_atomic(APP / 'installation.json', json.dumps(info).encode('utf-8'))
+    except Exception:
+        if stopped:
+            try:
                 stop()
-                retired = BASE / ('.removed-' + uuid.uuid4().hex)
-                os.replace(APP, retired)
-            if previous and backup.exists() and not APP.exists():
+            except (OSError, RuntimeError):
+                pass
+            if APP.exists() and not (previous and not backup.exists()):
+                discard(APP)
+            if backup.exists():
                 os.replace(backup, APP)
-            if retired:
-                try:
-                    shutil.rmtree(retired)
-                except OSError:
-                    pass
-            if previous and stopped and installed():
+                sync_dir(BASE)
+            if previous:
                 try:
                     serve()
-                except Exception:
+                except (OSError, RuntimeError):
                     pass
-            raise
-        finally:
-            if stage.exists():
-                shutil.rmtree(stage)
-    report(ok=True, installed=True, running=True, version=version, autostart=False,
-           restart_required=plugin_status()['version'] != SHAPER_VERSION)
-    if previous:
+            else:
+                set_include(None)
+        raise
+    finally:
+        if stage.exists():
+            shutil.rmtree(stage, ignore_errors=True)
+    if backup.exists():
         try:
-            removed = BASE / ('.removed-' + uuid.uuid4().hex)
-            os.replace(backup, removed)
-            shutil.rmtree(removed)
+            discard(backup)
         except OSError:
             pass
+    publish_addon()
+    report_state()
 
 
 def start():
     if not installed():
         raise RuntimeError('Snapphonic is not installed')
-    if not idle():
-        raise RuntimeError('Printer is not idle or heaters are active')
     if owned_server() is None:
         serve()
-    report(ok=True, installed=True, running=True, version=installation_version(), autostart=False)
+    report_state()
 
 
 def uninstall():
-    if not installed():
-        report(ok=True, installed=False, running=False, version=None)
-        return
-    if not idle() or plugin_status()['active']:
-        raise RuntimeError('Printer is not idle or heaters are active')
-    check_owned_files()
-    source = APP / 'snapphonic/klipper_shaper.py'
-    if source.is_file():
-        plugin_validate(source.read_bytes(), source.read_bytes())
-    old_files = {path: path.read_bytes() if path.is_file() else None
-                 for path in (PLUGIN, PLUGIN_CFG, KLIPPER_CFG, LEGACY_PLUGIN_CFG)}
-    stop()
-    removed = BASE / ('.removed-' + uuid.uuid4().hex)
-    os.replace(APP, removed)
-    try:
-        if (removed / 'snapphonic/klipper_shaper.py').is_file():
-            plugin_remove()
-    except Exception:
-        for path, contents in old_files.items():
-            if contents is None:
-                path.unlink(missing_ok=True)
-            else:
-                temp = path.parent / ('.snapphonic-rollback-' + uuid.uuid4().hex)
-                try:
-                    temp.write_bytes(contents)
-                    if path == KLIPPER_CFG:
-                        os.chmod(temp, path.stat().st_mode & 0o777)
-                    os.replace(temp, path)
-                finally:
-                    temp.unlink(missing_ok=True)
-        os.replace(removed, APP)
-        serve()
-        raise
-    try:
-        shutil.rmtree(removed)
-    except OSError:
-        pass
+    if installed():
+        check_owned_files()
+        stop()
+        discard(APP)
+    set_include(None)
+    withdraw_addon()
+    if ADDON.is_symlink() and os.readlink(ADDON) == str(PACKAGE):
+        ADDON.unlink()
     (BASE / 'server.log').unlink(missing_ok=True)
-    report(ok=True, installed=False, running=False, projects_preserved=True,
-           restart_required=plugin_status()['version'] is not None)
+    report_state(projects_preserved=True)
+
+
+def firmware_restart():
+    request = urllib.request.Request(MOONRAKER + '/printer/firmware_restart', data=b'{}',
+                                     headers={'Content-Type': 'application/json'})
+    started = time.monotonic()
+    try:
+        with urllib.request.urlopen(request, timeout=15):
+            pass
+    except OSError:
+        pass  # Klipper may drop the request while it restarts. The state below decides.
+    restarted = False
+    while time.monotonic() - started < 120:
+        time.sleep(.5)
+        status = klipper_status()
+        state = klipper_state(status)
+        restarted = restarted or state in (None, 'startup')
+        if state in ('ready', 'error', 'shutdown') and (restarted or time.monotonic() - started > 20):
+            return status
+    return {}
 
 
 def restart_klipper():
-    if not idle() or plugin_status()['active']:
-        raise RuntimeError('Printer is not idle or heaters are active')
-    if installed():
-        source = APP / 'snapphonic/klipper_shaper.py'
-        if (not source.is_file() or PLUGIN.read_bytes() != source.read_bytes()
-                or PLUGIN_CFG.read_bytes() != PLUGIN_CFG_DATA
-                or PLUGIN_INCLUDE not in KLIPPER_CFG.read_bytes()):
+    managed = installed()
+    if managed:
+        set_include(check_configs())
+        publish_addon()
+        if not addon_status()['ready']:
             raise RuntimeError('Snapphonic Klipper module is not installed correctly')
-    request = urllib.request.Request('http://127.0.0.1:7125/printer/firmware_restart', data=b'{}',
-                                     headers={'Content-Type': 'application/json'})
-    with urllib.request.urlopen(request, timeout=15):
-        pass
-    deadline = time.monotonic() + 45
-    time.sleep(2)
-    while time.monotonic() < deadline:
-        try:
-            with urllib.request.urlopen('http://127.0.0.1:7125/printer/objects/query?webhooks', timeout=2) as response:
-                state = json.load(response)['result']['status']['webhooks']['state']
-            if state == 'ready':
-                status = plugin_status()
-                if installed() and status['version'] and status['version'] != SHAPER_VERSION:
-                    raise RuntimeError('Klipper cached the previous module')
-                if installed() and (status['version'] != SHAPER_VERSION or not status['supported']):
-                    raise RuntimeError('Klipper restarted but the Snapphonic shaper module is unsupported')
-                report(ok=True, restarted=True, restart_required=False)
-                return
-        except (OSError, ValueError, KeyError, TypeError):
-            pass
-        time.sleep(1)
-    raise RuntimeError('Klipper restart was not confirmed')
+    status = firmware_restart()
+    if managed and addon_error(status):
+        block_addon()
+        if klipper_state(firmware_restart()) == 'ready':
+            raise RuntimeError('Klipper restarted without the Snapphonic module')
+        raise RuntimeError('Klipper restart was not confirmed')
+    if klipper_state(status) != 'ready':
+        raise RuntimeError('Klipper restart was not confirmed')
+    if managed:
+        plugin = {}
+        for _ in range(20):
+            plugin = plugin_status()
+            if plugin['version'] == SHAPER_VERSION and plugin['supported']:
+                break
+            time.sleep(.5)
+        else:
+            if plugin['version'] not in (None, SHAPER_VERSION):
+                raise RuntimeError('Klipper cached the previous module')
+            raise RuntimeError('Klipper restarted but the Snapphonic shaper module is unsupported')
+    report_state(restarted=True)
+
+
+def changeable():
+    return idle() or addon_error(klipper_status())
+
+
+def report_state(**extra):
+    present, plugin, addon = installed(), plugin_status(), addon_status()
+    stopped = addon_error(klipper_status())
+    loaded = plugin['version'] == SHAPER_VERSION
+    report(ok=True, installed=present, running=owned_server() is not None, version=installation_version(),
+           idle=stopped or idle(), plugin=plugin, addon=addon, klipper_stopped=stopped,
+           restart_required=stopped or (addon['ready'] and not loaded if present else plugin['version'] is not None),
+           **extra)
 
 
 def main():
@@ -658,9 +772,9 @@ def main():
         report(ok=True, calibration=data)
         return
     if action == 'inspect' and not BASE.exists():
-        status = plugin_status()
-        report(ok=True, installed=False, running=False, version=None, idle=idle(), autostart=False,
-               plugin=status, restart_required=status['version'] is not None)
+        if changeable():
+            remove_legacy()
+        report_state()
         return
     BASE.mkdir(mode=0o700, parents=True, exist_ok=True)
     import fcntl
@@ -671,15 +785,12 @@ def main():
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             raise RuntimeError('Another Snapphonic operation is running') from None
-        safe = idle()
+        safe = changeable()
         if safe:
             recover()
+            remove_legacy()
         if action == 'inspect':
-            status = plugin_status()
-            report(ok=True, installed=installed(), running=owned_server() is not None,
-                   version=installation_version(), idle=safe, autostart=False,
-                   plugin=status, restart_required=(installed() and status['version'] != SHAPER_VERSION
-                                                    or not installed() and status['version'] is not None))
+            report_state()
         elif not safe:
             raise RuntimeError('Printer is not idle or heaters are active')
         elif action == 'install' and len(sys.argv) == 3:
@@ -713,7 +824,6 @@ except (OSError, ValueError, RuntimeError, zipfile.BadZipFile) as error:
         'Unknown installer action': 'action',
         'Another Snapphonic operation is running': 'busyOperation',
         'Unrecognized Snapphonic installation': 'foreignFiles',
-        'Unknown files in Snapphonic installation': 'unknownFiles',
         'Snapphonic is not installed': 'notInstalled',
         'No newer Snapphonic version': 'noUpdate',
         'Snapphonic downgrade is blocked': 'noUpdate',
@@ -728,6 +838,7 @@ except (OSError, ValueError, RuntimeError, zipfile.BadZipFile) as error:
         'Snapphonic Klipper module is not installed correctly': 'shaperMissing',
         'Klipper restarted but the Snapphonic shaper module is unsupported': 'shaperUnsupported',
         'Klipper cached the previous module': 'powerCycle',
+        'Klipper restarted without the Snapphonic module': 'addonRejected',
         'Klipper restart was not confirmed': 'restartFailed',
     }
     report(ok=False, code=codes.get(str(error), 'installFailed'), message=str(error)[:200])

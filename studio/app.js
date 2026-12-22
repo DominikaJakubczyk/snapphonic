@@ -1,7 +1,7 @@
 'use strict';
 
 const $=id=>document.getElementById(id);
-const REQUIRED_U1_VERSION='1.1.28';
+const REQUIRED_U1_VERSION='1.1.29';
 const nativeInvoke=window.__TAURI__?.core?.invoke??null;
 const BACKEND_ERRORS=[['service restart','backend.serviceRestart'],['module is not active','backend.shaper'],['not installed or active','backend.shaper'],
   ['restart klipper','backend.restartKlipper'],
@@ -20,6 +20,7 @@ let nativeSelected=null;
 let nativeSearching=false;
 let sshBusy=false;
 let sshAuthorized=false;
+let sshStopped=false;
 let sshKey=null;
 let sshTrustState='unknown';
 let sshTrustChecking=false,sshTrustPending=null;
@@ -541,6 +542,7 @@ let curveDrag=null;
 let printer={connected:false,idle:false,homed:false,ready:false,adapter:false,safe:false,reason:I18N.t('msg.005')};
 let calibrationReady=false;
 let installationStatus='unknown';
+let installationAutomatic=null;
 let installationChecking=false;
 let homingBusy=false;
 let homingWasMoving=false;
@@ -731,7 +733,7 @@ function renderMoments(){
   else momentStatus(momentState);
   for(const item of Object.values(settings))if(item.source&&!songs.some(s=>s.ref===item.song))
     songs.push({ref:item.song,title:item.source.title,project:item.source});
-  $('momentsHint').textContent=I18N.t(connected?'moments.hint':'moments.needPrinter');
+  $('momentsHint').textContent=I18N.t(!connected?'moments.needPrinter':installationAutomatic===false?'moments.untilPowerOff':'moments.hint');
   const option=(value,text)=>{const item=document.createElement('option');item.value=value;item.textContent=text;return item;};
   $('momentsList').replaceChildren(...MOMENTS.map(({id,symbol})=>{
     const config=settings[id],chosen=config.source?{project:config.source}:songs.find(item=>item.ref===config.song)||null,active=config.on&&!!chosen;
@@ -1173,7 +1175,7 @@ function updateStatus(){
   const homingSettled=printer.homed&&printer.idle&&(homingWasMoving||homingBusy&&homingStartedAt&&Date.now()-homingStartedAt>3500);
   const inHoming=(homingBusy||printer.homing===true)&&!homingSettled;
   const inTuning=calibrationData?.available===true&&calibrationData.state==='running';
-  const label=!connected?I18N.t('msg.040'):!nativeInvoke&&printer.idle&&printer.homed?I18N.t('msg.051'):good?I18N.t('msg.041'):!printer.ready?I18N.t('msg.042'):!printer.homed?I18N.t('msg.043'):!printer.idle?I18N.t('msg.044'):printer.reason_code==='printer.cooling'?I18N.t('printer.cooling'):installed&&!calibrationReady?I18N.t(calibrationKnown?'music.calibrationNeeded':'music.calibrationChecking'):installed?I18N.t('music.sessionConnecting'):installationStatus==='restart'?I18N.t('ssh.restartRequired'):installationStatus==='unsupported'?I18N.t('ssh.unsupportedShaper'):installationStatus==='outdated'?I18N.t('setup.outdated'):I18N.t('music.engineMissing');
+  const label=!connected?I18N.t('msg.040'):!nativeInvoke&&printer.idle&&printer.homed?I18N.t('msg.051'):good?I18N.t('msg.041'):!printer.ready?I18N.t('msg.042'):!printer.homed?I18N.t('msg.043'):!printer.idle?I18N.t('msg.044'):printer.reason_code==='printer.cooling'?I18N.t('printer.cooling'):installed&&!calibrationReady?I18N.t(calibrationKnown?'music.calibrationNeeded':'music.calibrationChecking'):installed?I18N.t('music.sessionConnecting'):installationStatus==='restart'?I18N.t('ssh.restartRequired'):installationStatus==='unsupported'?I18N.t('ssh.unsupportedShaper'):installationStatus==='outdated'?I18N.t('setup.outdated'):installationStatus==='repair'?I18N.t('ssh.repairNeeded'):I18N.t('music.engineMissing');
   $('topStatus').textContent=printerPlaying?I18N.t('msg.050')+I18N.t('music.playing'):inHoming?I18N.t('msg.050')+I18N.t('setup.homingRunning'):inTuning?I18N.t('msg.050')+I18N.t('tuning.running'):window.innerWidth<=405?(good?I18N.t('msg.046'):!connected?I18N.t('msg.047'):!printer.homed?I18N.t('msg.048'):I18N.t('msg.049')):I18N.t('msg.050')+label;
   document.querySelector('.state-dot').classList.toggle('ready',good);
   const values=[connected?I18N.t('msg.051'):I18N.t('msg.052'),printer.idle?I18N.t('msg.053'):connected?I18N.t('msg.054'):I18N.t('msg.055'),printer.homed?'OK':connected?I18N.t('msg.056'):I18N.t('msg.057')];
@@ -1197,9 +1199,10 @@ function updateStatus(){
     $(id).classList.toggle('running',running);
   }
   $('setupConnectionStatus').textContent=I18N.t(connected?'setup.done':'setup.pending');
-  $('setupInstallStatus').textContent=I18N.t(installed?'setup.done':installationStatus==='restart'?'ssh.restartRequired':installationStatus==='unsupported'?'ssh.unsupportedShaper':installationChecking?'setup.installChecking':installationStatus==='outdated'?'setup.outdated':installationStatus==='unknown'?'setup.unknown':installationStatus==='stopped'?'setup.installed':'setup.pending');
-  $('setupInstallDescription').textContent=I18N.t(installed?'setup.installRunning':installationStatus==='restart'?'ssh.restartHintMusic':installationStatus==='unsupported'?'ssh.unsupportedShaper':installationStatus==='outdated'?'setup.updateNeeded':installationStatus==='stopped'?'setup.installNotRunning':installationStatus==='unknown'?'setup.installWaiting':'setup.installDescription');
-  $('setupInstallDescription').hidden=installed;
+  $('setupInstallStatus').textContent=I18N.t(installed?'setup.done':installationStatus==='restart'?'ssh.restartRequired':installationStatus==='unsupported'?'ssh.unsupportedShaper':installationChecking?'setup.installChecking':installationStatus==='outdated'?'setup.outdated':installationStatus==='repair'?'ssh.repairNeeded':installationStatus==='unknown'?'setup.unknown':installationStatus==='stopped'?'setup.installed':'setup.pending');
+  $('setupInstallDescription').textContent=I18N.t(installed?'setup.installRunning':installationStatus==='restart'?'ssh.restartHintMusic':installationStatus==='unsupported'?'ssh.unsupportedShaper':installationStatus==='outdated'?'setup.updateNeeded':installationStatus==='repair'?'ssh.repairHint':installationStatus==='stopped'?'setup.installNotRunning':installationStatus==='unknown'?'setup.installWaiting':'setup.installDescription');
+  if(installed&&installationAutomatic===false)$('setupInstallDescription').textContent=I18N.t('ssh.automaticOff');
+  $('setupInstallDescription').hidden=installed&&installationAutomatic!==false;
   $('setupHomeStatus').textContent=I18N.t(inHoming?'setup.homingRunning':homed?'setup.done':'setup.pending');
   $('setupHomeDescription').textContent=I18N.t(inHoming?'setup.homingRunning':!installed?'setup.homingWait':homed?'setup.homingDone':'setup.homingDescription');
   $('setupIdleStatus').textContent=connected?
@@ -1291,6 +1294,24 @@ async function refreshPrinter(){
   if($('tuningDialog').open)updateTuningDialog();
   if(printer.connected&&!wasConnected&&nativeSelected){refreshSshTrust();refreshInstallation();}
 }
+async function inspectInstallation(selected,credentials){
+  const request=action=>nativeInvoke('ssh_manage',{ip:selected.ip,serial:selected.serial,credentials,action});
+  const result=await request('inspect');
+  // The U1 plays its melodies without the server, so the server starts only when the app connects.
+  if(result.installed===true&&result.running!==true&&result.idle===true&&!result.klipper_stopped&&result.version===REQUIRED_U1_VERSION)
+    return request('start').catch(()=>result);
+  return result;
+}
+function followInstallation(){
+  if(installationStatus==='running'){syncMusicSession();refreshCalibration(true);}
+  if(['running','stopped'].includes(installationStatus))loadMoments(nativeSelected);
+}
+function applyInstallation(result){
+  const addon=result.addon||{};
+  installationStatus=result.installed!==true?'missing':result.version!==REQUIRED_U1_VERSION?'outdated':addon.ready===false?'repair':result.restart_required?'restart':result.plugin?.supported===false?'unsupported':result.running===true?'running':'stopped';
+  installationAutomatic=result.installed===true&&addon.ready===true?addon.automatic===true:null;
+  renderMoments();
+}
 async function refreshInstallation(){
   if(installationChecking)return installationPending;
   if(!nativeInvoke||!nativeSelected||!printer.connected||installationStatus!=='unknown')return;
@@ -1300,15 +1321,9 @@ async function refreshInstallation(){
   installationPending=(async()=>{
     let failed=false;
     try{
-      const credentials={useDefault:true,username:'lava',password:null};
-      const result=await nativeInvoke('ssh_manage',{ip:selected.ip,serial:selected.serial,
-        credentials,action:'inspect'});
-      if(result.installed===true&&result.running!==true&&result.idle===true&&result.version===REQUIRED_U1_VERSION){
-        await nativeInvoke('ssh_manage',{ip:selected.ip,serial:selected.serial,credentials,action:'start'});
-        result.running=true;
-      }
+      const result=await inspectInstallation(selected,{useDefault:true,username:'lava',password:null});
       if(nativeSelected===selected){
-        installationStatus=result.installed===true?(result.version!==REQUIRED_U1_VERSION?'outdated':result.restart_required?'restart':result.plugin?.supported===false?'unsupported':result.running===true?'running':'stopped'):'missing';
+        applyInstallation(result);
         installationAttempts=0;
       }
     }catch{failed=true;}
@@ -1316,8 +1331,7 @@ async function refreshInstallation(){
       installationChecking=false;
       installationPending=null;
       updateStatus();
-      if(installationStatus==='running'){syncMusicSession();refreshCalibration(true);}
-      if(['running','stopped'].includes(installationStatus))loadMoments(selected);
+      followInstallation();
       if(failed&&nativeSelected===selected&&sshTrustState==='trusted'&&++installationAttempts<3)setTimeout(refreshInstallation,6000);
     }
   })();
@@ -1421,6 +1435,7 @@ function tuningBlockReason(){
   if(sshTrustState!=='trusted')return 'tuning.blockedSsh';
   if(installationStatus==='restart')return 'ssh.restartHintMusic';
   if(installationStatus==='unsupported')return 'ssh.unsupportedShaper';
+  if(installationStatus==='repair')return 'ssh.repairHint';
   if(installationStatus!=='running')return 'tuning.blockedInstallation';
   if(printerPlaying)return 'tuning.blockedPlaying';
   return 'tuning.ready';
@@ -2617,7 +2632,7 @@ function bind(){
   $('tuningStop').addEventListener('click',()=>controlTuning('calibration_stop'));
   $('tuningEmergency').addEventListener('click',emergencyTuning);
   $('sshOpen').addEventListener('click',sshOpen);
-  $('sshClose').addEventListener('click',()=>{$('sshPassword').value='';$('sshDialog').close();});
+  $('sshClose').addEventListener('click',()=>$('sshDialog').close());
   $('sshDefault').addEventListener('change',()=>{
     $('sshCustom').hidden=$('sshDefault').checked;sshAuthorized=false;sshButtons();
     if(!$('sshDefault').checked)$('sshPassword').focus();
@@ -2641,7 +2656,7 @@ function bind(){
   $('updatesCheck').addEventListener('click',checkReleases);
   $('releaseOpen').addEventListener('click',()=>nativeInvoke('open_releases').catch(()=>notify(I18N.t('updates.unavailable'))));
   $('sshDialog').addEventListener('cancel',event=>{if(sshBusy)event.preventDefault();});
-  $('sshDialog').addEventListener('close',()=>{$('sshPassword').value='';sshAuthorized=false;});
+  $('sshDialog').addEventListener('close',()=>{$('sshPassword').value=$('sshRootPassword').value='';sshAuthorized=false;});
   $('scanPrinters').addEventListener('click',()=>nativeScan());
   $('closePrinterDialog').addEventListener('click',()=>$('printerDialog').close());
   $('connectPrinterIp').addEventListener('click',()=>nativeConnect($('printerIp').value));
@@ -2675,10 +2690,12 @@ function bind(){
   });
 }
 function setTool(value){tool=value;for(const name of ['Select','Draw','Erase'])$('tool'+name).classList.toggle('selected',name.toLowerCase()===value);}
-function nativeDialog(open=true){
+function nativeDialog(auto=false){
   if(!nativeInvoke){showTab('settings');return;}
-  if(open&&!$('printerDialog').open)$('printerDialog').showModal();
-  if(open){$('printerIp').value=nativeSelected?.ip??'';$('forgetPrinter').hidden=!nativeSelected;}
+  if(!$('printerDialog').open)$('printerDialog').showModal();
+  $('printerIp').value=nativeSelected?.ip??'';
+  $('forgetPrinter').hidden=!nativeSelected;
+  nativeScan(auto);
 }
 function printerAddress(value){
   const host=String(value||'').trim().replace(/^[a-z][a-z0-9+.-]*:\/\//i,'').split(/[/?#]/)[0].replace(/:\d+$/,'');
@@ -2704,7 +2721,8 @@ async function nativeScan(auto=false){
       action.addEventListener('click',()=>nativeConnect(entry.ip,entry.serial));
       row.append(info,action);$('printerResults').append(row);
     }
-    if(auto===true&&entries.length===1&&!nativeSelected&&$('printerDialog').open)nativeConnect(entries[0].ip,entries[0].serial);
+    if(!$('printerDialog').open||$('connectPrinterIp').disabled||$('printerIp').value.trim())return;
+    if(auto===true&&entries.length===1&&!nativeSelected)nativeConnect(entries[0].ip,entries[0].serial);
     else if(entries.length)$('printerResults').querySelector('button')?.focus();
     else $('printerIp').focus();
   }catch(e){$('printerDiscoveryStatus').textContent=nativeError(e)+I18N.t('msg.156');$('printerIp').focus();}
@@ -2767,7 +2785,7 @@ async function nativeForget(){
 }
 function sshCredentials(){
   return {useDefault:$('sshDefault').checked,username:'lava',
-    password:$('sshDefault').checked?null:$('sshPassword').value};
+    password:$('sshDefault').checked?null:$('sshPassword').value,rootPassword:$('sshRootPassword').value||null};
 }
 function sshNotice(value,error=false){
   $('sshStatus').textContent=value;
@@ -2776,6 +2794,7 @@ function sshNotice(value,error=false){
 function sshFailure(error){
   const code=typeof error==='string'?error:error?.message||String(error);
   const translation=I18N.t(code);
+  if(code==='ssh.rootLogin'){$('sshRoot').hidden=false;$('sshRootPassword').value='';}
   return translation===code?I18N.t('ssh.installFailed'):translation;
 }
 function showReleases(){
@@ -2809,6 +2828,8 @@ function sshButtons(busy=sshBusy){
   $('sshClose').disabled=busy;
   $('sshDefault').disabled=busy;
   $('sshPassword').disabled=busy;
+  $('sshRootPassword').disabled=busy;
+  $('sshAutomatic').disabled=busy;
   $('sshConnect').disabled=busy||!nativeSelected;
   $('sshTrust').disabled=busy||!sshKey;
   $('sshInstall').disabled=busy||!ready||$('sshInstall').dataset.allowed!=='true';
@@ -2823,6 +2844,9 @@ function sshOpen(){
   sshKey=null;
   $('sshHostPanel').hidden=true;
   $('sshPassword').value='';
+  $('sshRootPassword').value='';
+  $('sshRoot').hidden=true;
+  $('sshAutomaticRow').hidden=true;
   $('sshInstall').dataset.allowed='false';
   $('sshUninstall').dataset.allowed='false';
   $('sshUninstall').hidden=true;
@@ -2838,24 +2862,31 @@ function sshOpen(){
 }
 async function sshInspect(){
   if(!nativeSelected)return;
-  const result=await nativeInvoke('ssh_manage',{ip:nativeSelected.ip,serial:nativeSelected.serial,
-    credentials:sshCredentials(),action:'inspect'});
+  const result=await inspectInstallation(nativeSelected,sshCredentials());
   sshAuthorized=true;
   sshTrustState='trusted';
   updateSshAlert();
   const ready=result.idle===true;
-  installationStatus=result.installed===true?(result.version!==REQUIRED_U1_VERSION?'outdated':result.restart_required?'restart':result.plugin?.supported===false?'unsupported':result.running===true?'running':'stopped'):'missing';
+  applyInstallation(result);
   updateStatus();
-  const restartAllowed=result.restart_required&&(result.version===REQUIRED_U1_VERSION||result.installed===false);
+  followInstallation();
+  const installed=result.installed===true,leftovers=!installed&&!!(result.addon?.script||result.addon?.hook);
+  const restartAllowed=!!result.restart_required&&(!installed||result.version===REQUIRED_U1_VERSION);
+  sshStopped=result.klipper_stopped===true;
   $('sshRestartFirmware').hidden=!restartAllowed;
+  $('sshRestartFirmware').textContent=I18N.t(installed?'ssh.restartFirmware':'ssh.restartKlipper');
   $('sshRestartFirmware').dataset.allowed=String(ready&&restartAllowed);
   $('sshInstall').dataset.allowed=String(ready);
   $('sshInstall').dataset.operation='install';
-  $('sshInstall').textContent=I18N.t(result.installed===true?(result.version!==REQUIRED_U1_VERSION?'setup.updateButton':'ssh.reinstall'):'ssh.install');
-  $('sshUninstall').dataset.allowed=String(ready&&result.installed===true);
-  $('sshUninstall').hidden=result.installed!==true;
-  sshNotice(result.installed?(result.restart_required?I18N.t('ssh.restartRequired'):result.plugin?.supported===false?I18N.t('ssh.unsupportedShaper'):result.running?I18N.t('ssh.installed'):I18N.t('ssh.notRunning')):
-    I18N.t('ssh.notInstalled'));
+  $('sshInstall').textContent=I18N.t(!installed?'ssh.install':installationStatus==='outdated'?'setup.updateButton':'ssh.reinstall');
+  $('sshUninstall').dataset.allowed=String(ready&&(installed||leftovers));
+  $('sshUninstall').hidden=!installed&&!leftovers;
+  $('sshAutomaticRow').hidden=!ready||result.addon?.persistent===true;
+  $('sshAutomatic').checked=true;
+  $('sshRestartHint').hidden=result.addon?.persistent===true;
+  sshNotice(I18N.t(sshStopped?(installed?'ssh.klipperStopped':'ssh.klipperRestart'):leftovers?'ssh.leftovers':
+    {missing:'ssh.notInstalled',outdated:'setup.updateNeeded',repair:'ssh.repairHint',restart:'ssh.restartRequired',unsupported:'ssh.unsupportedShaper',stopped:'ssh.notRunning'}[installationStatus]
+      ||(installationAutomatic?'ssh.installedAutomatic':'ssh.automaticOff')));
   $('sshStopCalibration').hidden=true;
   $('sshStopCalibration').dataset.allowed='false';
   if(!ready&&result.installed&&result.running){
@@ -2951,38 +2982,49 @@ function confirmAction(title,text,button,kind='normal',details=''){
   dialog.showModal();
   return new Promise(resolve=>dialog.addEventListener('close',()=>resolve(dialog.returnValue==='confirm'),{once:true}));
 }
-async function sshRun(action){
+async function sshRun(action,confirmed=false){
   if(!nativeInvoke||!nativeSelected||!sshAuthorized||sshBusy)return;
+  const removed=installationStatus==='missing';
   if(action==='uninstall'&&!(await confirmAction('ssh.uninstall','ssh.confirmUninstall','ssh.uninstall','danger','ssh.uninstallWarning')))return;
-  if(action==='restart'&&!(await confirmAction('ssh.restartTitle','ssh.confirmFirmwareRestart','ssh.restartConfirm','normal','ssh.restartSafety')))return;
+  if(action==='restart'&&!confirmed&&!(await confirmAction(removed?'ssh.restartKlipperTitle':'ssh.restartTitle','ssh.confirmFirmwareRestart',removed?'ssh.restartKlipper':'ssh.restartConfirm','normal','ssh.restartSafety')))return;
   const selected=nativeSelected;
+  let restart=false;
   sshBusy=true;sshButtons();
   sshNotice(I18N.t(action==='uninstall'?'ssh.uninstalling':action==='start'?'ssh.starting':action==='restart'?'ssh.restartingFirmware':'ssh.installing'));
-  try{
-    const result=await nativeInvoke('ssh_manage',{ip:selected.ip,serial:selected.serial,
-      credentials:sshCredentials(),action});
-    if(!result.ok)throw Error('ssh.installFailed');
-    if(nativeSelected!==selected)return;
-    await sshInspect();
-    if(action==='uninstall'){musicSessionActive=false;momentPrinter=null;momentData=null;renderMoments();}else if(installationStatus==='running'){syncMusicSession();loadMoments(selected);}
-    if(action==='install'&&installationStatus==='restart')return;
-    if(installationStatus==='unsupported'){
-      sshNotice(I18N.t('ssh.unsupportedShaper'),true);
-      return;
-    }
-    if(action==='uninstall'&&!$('sshRestartFirmware').hidden){
-      sshNotice(I18N.t('ssh.restartAfterUninstall'));
-      return;
-    }
-    if(!(action==='uninstall'?installationStatus==='missing':action==='restart'?['running','missing'].includes(installationStatus):installationStatus==='running'))throw Error('ssh.verifyAfter');
-    const key=action==='uninstall'?'ssh.successUninstalled':action==='start'?'ssh.successStarted':action==='restart'?'ssh.successRestarted':'ssh.successInstalled';
-    $('sshDialog').close();
-    $('operationSuccessTitle').textContent=I18N.t('ssh.successTitle');
-    $('operationSuccessText').textContent=I18N.t(key);
-    $('operationSuccessDialog').showModal();
-    refreshPrinter();
-  }catch(error){sshNotice(sshFailure(error),true);}
-  finally{sshBusy=false;sshButtons();}
+  try{restart=await sshChange(selected,action);}
+  catch(error){
+    await sshInspect().catch(()=>{});
+    sshNotice(sshFailure(error),true);
+  }finally{
+    sshBusy=false;sshButtons();
+    if(!$('sshRoot').hidden&&!$('sshRootPassword').value)$('sshRootPassword').focus();
+  }
+  // A printer stopped by an older add-on has nothing to lose, otherwise the owner decides about the restart.
+  if(restart&&nativeSelected===selected)await sshRun('restart',sshStopped);
+}
+async function sshChange(selected,action){
+  const result=await nativeInvoke('ssh_manage',{ip:selected.ip,serial:selected.serial,
+    credentials:sshCredentials(),action,persistent:$('sshAutomatic').checked});
+  if(!result.ok)throw Error('ssh.installFailed');
+  if(nativeSelected!==selected)return false;
+  await sshInspect();
+  if(action==='uninstall'){musicSessionActive=false;momentPrinter=null;momentData=null;renderMoments();}
+  if(installationStatus==='unsupported'){
+    sshNotice(I18N.t('ssh.unsupportedShaper'),true);
+    return false;
+  }
+  if(action!=='restart'&&!$('sshRestartFirmware').hidden){
+    if(action==='uninstall'&&!sshStopped)sshNotice(I18N.t('ssh.restartAfterUninstall'));
+    return true;
+  }
+  if(!(action==='uninstall'?installationStatus==='missing':action==='restart'?['running','missing'].includes(installationStatus):installationStatus==='running'))throw Error('ssh.verifyAfter');
+  const key=installationStatus==='missing'?'ssh.successUninstalled':action==='start'?'ssh.successStarted':action==='restart'?'ssh.successRestarted':'ssh.successInstalled';
+  $('sshDialog').close();
+  $('operationSuccessTitle').textContent=I18N.t('ssh.successTitle');
+  $('operationSuccessText').textContent=I18N.t(key)+(installationAutomatic?' '+I18N.t('ssh.automaticOn'):'');
+  $('operationSuccessDialog').showModal();
+  refreshPrinter();
+  return false;
 }
 function updateLanguage(previous){
   builtins.forEach((item,i)=>{item.title=I18N.language==='pl'?curatedPieces[i].pl:curatedPieces[i].en;});
@@ -3034,8 +3076,7 @@ async function nativeStart(){
       }catch{nativeSelected=null;}
     }
   }
-  nativeDialog();
-  nativeScan(true);
+  nativeDialog(!saved?.ip);
 }
 
 function placeConflictBanner(){
