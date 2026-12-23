@@ -30,4 +30,8 @@ The printer plays 57 notes from E1 to C6. Watch the vibration chart fill in as i
 
 Share a melody as a Snapphonic file, MIDI or WAV.
 
+## License
+
+Snapphonic Studio source code is licensed under the [GNU GPL v3.0 only](LICENSE) (GPL-3.0-only). Bundled melodies are excluded.
+
 © 2026 Dominika Jakubczyk
