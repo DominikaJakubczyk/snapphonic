@@ -55,12 +55,12 @@ jobs:
             bundles: nsis
             artifact: windows-x64
           - label: macOS Apple Silicon
-            runner: macos-15
+            runner: macos-26-intel
             rust_target: aarch64-apple-darwin
             bundles: dmg
             artifact: macos-arm64
           - label: macOS Intel
-            runner: macos-15-intel
+            runner: macos-26-intel
             rust_target: x86_64-apple-darwin
             bundles: dmg
             artifact: macos-x64
@@ -107,6 +107,7 @@ jobs:
           APPLE_SIGNING_IDENTITY: '-'
         run: npx tauri build --ci --target ${{ matrix.rust_target }} --bundles ${{ matrix.bundles }}
       - name: Upload preview installers
+        shell: bash
         if: inputs.publish_preview
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

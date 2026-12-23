@@ -55,11 +55,11 @@ jobs:
             rust: x86_64-unknown-linux-gnu
             bundles: deb,appimage
           - target: macos-arm64
-            runner: macos-15-intel
+            runner: macos-26-intel
             rust: aarch64-apple-darwin
             bundles: dmg
           - target: macos-x64
-            runner: macos-15-intel
+            runner: macos-26-intel
             rust: x86_64-apple-darwin
             bundles: dmg
     runs-on: ${{ matrix.runner }}
@@ -109,12 +109,22 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          set -euo pipefail
           python scripts/release_assets.py collect ${{ matrix.target }}
           for attempt in 1 2 3 4; do
             python scripts/release_assets.py upload && exit 0
             sleep 10
           done
           exit 1
+
+      - name: Save installer on failure
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.target }}
+          path: dist/release/*
+          if-no-files-found: ignore
+          retention-days: 2
 
   android:
     needs: prepare

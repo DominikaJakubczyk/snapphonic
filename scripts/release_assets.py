@@ -4,6 +4,7 @@ import os
 import shutil
 import subprocess
 import sys
+import tempfile
 import zipfile
 from pathlib import Path
 
@@ -22,6 +23,22 @@ NAMES = {
     'macos-x64': ('snapphonic-macos-x64.dmg',),
     'android-arm64': ('snapphonic-android-arm64.apk',),
 }
+
+
+def verify_dmg(image, target):
+    arch = 'arm64' if target == 'macos-arm64' else 'x86_64'
+    subprocess.run(['hdiutil', 'verify', image], check=True)
+    with tempfile.TemporaryDirectory() as mount:
+        subprocess.run(['hdiutil', 'attach', '-readonly', '-nobrowse', '-mountpoint', mount, image], check=True)
+        try:
+            app = Path(mount) / 'Snapphonic Studio.app'
+            subprocess.run(['codesign', '--verify', '--deep', '--strict', app], check=True)
+            binary = app / 'Contents/MacOS/snapphonic-native'
+            actual = subprocess.check_output(['lipo', '-archs', binary], text=True).strip()
+            if actual != arch:
+                sys.exit(f'Expected {arch} in {image.name}, got {actual}')
+        finally:
+            subprocess.run(['hdiutil', 'detach', mount], check=True)
 
 
 def collect(target):
@@ -52,7 +69,10 @@ def collect(target):
     for source, name in zip(sources, NAMES[target]):
         if not source.is_file() or not source.stat().st_size:
             sys.exit(f'Empty release asset: {name}')
-        shutil.copyfile(source, STAGING / name)
+        output = STAGING / name
+        shutil.copyfile(source, output)
+        if output.suffix == '.dmg':
+            verify_dmg(output, target)
 
 
 def upload():
