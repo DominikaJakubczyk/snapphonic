@@ -35,3 +35,28 @@ Share a melody as a Snapphonic file, MIDI or WAV.
 Snapphonic Studio source code is licensed under the [GNU GPL v3.0 only](LICENSE) (GPL-3.0-only). Bundled melodies are excluded.
 
 © 2026 Dominika Jakubczyk
+
+## Requirements
+
+Your U1 needs SSH turned on: **Settings > Maintenance > Root Access** on its screen. Connect the computer to the same network, then open **Install on U1** in Snapphonic Studio.
+
+### Portable version for Linux
+
+`snapphonic-linux-x64.AppImage` runs without installing. It needs:
+
+- a 64-bit Intel or AMD computer
+- Ubuntu 22.04, Debian 12, Fedora 36 or newer (glibc 2.35 or newer)
+- FUSE, the `fuse3` package, already there on most desktops
+
+Open a terminal in the download folder and run:
+
+```bash
+chmod +x snapphonic-linux-x64.AppImage
+./snapphonic-linux-x64.AppImage
+```
+
+If it says that FUSE is missing, start it without FUSE:
+
+```bash
+./snapphonic-linux-x64.AppImage --appimage-extract-and-run
+```
