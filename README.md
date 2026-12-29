@@ -4,6 +4,13 @@
 <h1 align="center">Snapphonic Studio</h1>
 <p align="center">Play music with the motors of your Snapmaker U1.</p>
 
+<p align="center">
+  <a href="https://www.youtube.com/watch?v=aVEuOqKTGH0"><img src="https://i.ytimg.com/vi/aVEuOqKTGH0/maxresdefault.jpg" width="640" alt="Watch a Snapmaker U1 play music with its motors"></a>
+</p>
+<p align="center"><a href="https://www.youtube.com/watch?v=aVEuOqKTGH0">▶ Watch and listen on YouTube</a></p>
+
+> 🗳️ Snapphonic Studio is in the **Snapmaker Innovation Fund** community vote until January 3, 2027. If you like it, [vote for #45479](https://app.easypromosapp.com/p/3055899).
+
 ## Install
 
 Open [Releases](https://github.com/DominikaJakubczyk/snapphonic/releases/latest) on the right side of this page and download the installer for Windows, Linux, macOS or Android.
