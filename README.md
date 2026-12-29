@@ -5,9 +5,9 @@
 <p align="center">Play music with the motors of your Snapmaker U1.</p>
 
 <p align="center">
-  <a href="https://www.youtube.com/watch?v=aVEuOqKTGH0"><img src="https://i.ytimg.com/vi/aVEuOqKTGH0/maxresdefault.jpg" width="640" alt="Watch a Snapmaker U1 play music with its motors"></a>
+  <a href="https://www.youtube.com/shorts/uI4mveJ8EAw"><img src="https://i.ytimg.com/vi/uI4mveJ8EAw/oardefault.jpg" width="300" alt="Watch a Snapmaker U1 play music with its motors"></a>
 </p>
-<p align="center"><a href="https://www.youtube.com/watch?v=aVEuOqKTGH0">▶ Watch and listen on YouTube</a></p>
+<p align="center"><a href="https://www.youtube.com/shorts/uI4mveJ8EAw"><b>▶ Hear it in 33 seconds</b></a> · <a href="https://www.youtube.com/watch?v=aVEuOqKTGH0">Full video</a></p>
 
 > 🗳️ Snapphonic Studio is in the **Snapmaker Innovation Fund** community vote until January 3, 2027. If you like it, [vote for #45479](https://app.easypromosapp.com/p/3055899).
 
