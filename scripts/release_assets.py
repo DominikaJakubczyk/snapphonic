@@ -91,8 +91,11 @@ def upload():
     files = sorted(path for path in STAGING.iterdir() if path.is_file())
     if not files:
         sys.exit('No assets to upload')
-    subprocess.run(['gh', 'release', 'upload', os.environ.get('SNAPPHONIC_RELEASE_TAG') or os.environ['GITHUB_REF_NAME'], '--clobber',
-                    *map(str, files)], check=True)
+    tag = os.environ.get('SNAPPHONIC_RELEASE_TAG') or os.environ['GITHUB_REF_NAME']
+    draft = subprocess.check_output(['gh', 'release', 'view', tag, '--json', 'isDraft', '--jq', '.isDraft'], text=True)
+    if draft.strip() != 'true':
+        sys.exit(f'{tag} is already published')
+    subprocess.run(['gh', 'release', 'upload', tag, '--clobber', *map(str, files)], check=True)
 
 
 def verify():
