@@ -30,6 +30,7 @@ jobs:
         run: |
           set -euo pipefail
           python3 scripts/preflight_release.py
+          python3 -m unittest tests.test_addon_install
           git fetch --no-tags origin main
           git merge-base --is-ancestor "$GITHUB_SHA" origin/main
           if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then

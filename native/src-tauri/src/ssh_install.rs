@@ -315,9 +315,10 @@ async fn change(app: tauri::AppHandle, ip: String, serial: Option<String>, crede
         return Err("ssh.busy".into());
     }
     let addon = &before["addon"];
+    let program = BOOT.replace("\r\n", "\n");
     let (script, hook) = (addon["script"].as_str(), addon["hook"].as_bool() == Some(true));
     let boot = if install {
-        let current = format!("{:x}", Sha256::digest(BOOT));
+        let current = format!("{:x}", Sha256::digest(&program));
         script != Some(current.as_str()) || !hook || persistent && addon["persistent"].as_bool() != Some(true)
     } else {
         script.is_some() || hook
@@ -328,7 +329,7 @@ async fn change(app: tauri::AppHandle, ip: String, serial: Option<String>, crede
         let session = login(&printer, "root", &passwords).await
             .map_err(|reason| if reason == "ssh.login" { "ssh.rootLogin".to_string() } else { reason })?;
         if install {
-            run(&session, BOOT, "check", Vec::new()).await?;
+            run(&session, &program, if persistent { "check persistent" } else { "check" }, Vec::new()).await?;
         }
         Some(session)
     } else { None };
@@ -344,7 +345,7 @@ async fn change(app: tauri::AppHandle, ip: String, serial: Option<String>, crede
             (true, false) => "install",
             _ => "remove",
         };
-        run(&session, BOOT, action, Vec::new()).await?;
+        run(&session, &program, action, Vec::new()).await?;
         close(session).await;
     }
     let result = run(&user, SCRIPT, "inspect", Vec::new()).await;
@@ -360,7 +361,7 @@ async fn run(session: &Session, program: &str, arguments: &str, input: Vec<u8>) 
     let command = format!("python3 -c 'import base64,sys;s=base64.b64decode(sys.stdin.buffer.readline());exec(s,{{\"__name__\":\"__main__\",\"SOURCE\":s}})' {arguments}");
     let mut channel = session.channel_open_session().await.map_err(|_| "ssh.unavailable".to_string())?;
     channel.exec(true, command).await.map_err(|_| "ssh.unavailable".to_string())?;
-    let mut bootstrap = base64::engine::general_purpose::STANDARD.encode(program).into_bytes();
+    let mut bootstrap = base64::engine::general_purpose::STANDARD.encode(program.replace("\r\n", "\n")).into_bytes();
     bootstrap.push(b'\n');
     channel.data_bytes(bootstrap).await.map_err(|_| "ssh.transfer".to_string())?;
     if !input.is_empty() {

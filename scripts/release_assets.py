@@ -41,6 +41,17 @@ def verify_dmg(image, target):
             subprocess.run(['hdiutil', 'detach', mount], check=True)
 
 
+def verify_installer(folder):
+    names = [folder / name for name in ('snapphonic-native', 'snapphonic-native.exe') if (folder / name).is_file()]
+    if len(names) != 1:
+        sys.exit(f'Expected one program in {folder}; got {len(names)}')
+    program = names[0].read_bytes()
+    for name in ('boot.py', 'remote.py'):
+        script = (ROOT / 'installer' / name).read_bytes()
+        if b'\r' in script or script not in program:
+            sys.exit(f'Damaged installer/{name} in {names[0].name}')
+
+
 def collect(target):
     if target == 'android-arm64':
         root = ROOT / 'native/src-tauri/gen/android/app/build/outputs/apk'
@@ -59,6 +70,7 @@ def collect(target):
             'macos-x64': 'x86_64-apple-darwin',
         }[target]
         root = ROOT / 'native/src-tauri/target' / rust / 'release/bundle'
+        verify_installer(root.parent)
         sources = []
         for pattern in TARGETS[target]:
             matches = list(root.glob(pattern))

@@ -269,17 +269,23 @@ def stop():
 
 # --- Installation over SSH as root -------------------------------------------------------------
 
-def check_system():
+def can_persist():
     try:
         reset, reader = read_file(RESET)[0], read_file(HOOK_READER)[0]
         with open('/proc/self/mountinfo', encoding='utf-8') as mounts:
             root = [line for line in mounts if line.split()[4] == '/'][-1]
     except (OSError, ValueError, IndexError):
-        raise Refused('system') from None
-    if (b'if [ ! -f /oem/.debug ]; then' not in reset or b'rm -rf /oem/overlay/*' not in reset
-            or b'. ' + HOOK.encode() not in reader or ' - overlay ' not in root
-            or 'upperdir=' + UPPER + ',' not in root):
-        raise Refused('system')
+        return False
+    return (b'if [ ! -f /oem/.debug ]; then' in reset and b'rm -rf /oem/overlay/*' in reset
+            and b'. ' + HOOK.encode() in reader and ' - overlay ' in root
+            and 'upperdir=' + UPPER + ',' in root)
+
+
+def check(persist):
+    if not own_script():
+        raise Refused('conflict')
+    if persist and not persistent() and can_persist() and not any(os.path.isfile(path) for path in ADVANCED):
+        raise Refused('advanced')
 
 
 def own_script():
@@ -356,17 +362,14 @@ def keep_after_restart():
 
 
 def install(source, persist):
-    if not isinstance(source, bytes) or not source.startswith(SCRIPT_MARK):
-        raise Refused('system')
-    check_system()
-    if not own_script():
-        raise Refused('conflict')
-    if persist and not persistent() and not any(os.path.isfile(path) for path in ADVANCED):
-        raise Refused('advanced')
+    source = source.replace(b'\r\n', b'\n') if isinstance(source, bytes) else b''
+    if not source.startswith(SCRIPT_MARK):
+        raise Refused('failed')
+    check(persist)
     clean_folders()
     write_file(SCRIPT, source, 0o755, (0, 0))
     set_hook(HOOK_BLOCK)
-    if persist:
+    if persist and can_persist():
         keep_after_restart()
     subprocess.run([SCRIPT, 'start'], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                    stderr=subprocess.DEVNULL, timeout=40, check=False)
@@ -419,9 +422,7 @@ def main():
         if os.geteuid() != 0:
             raise Refused('root')
         if action == 'check':
-            check_system()
-            if not own_script():
-                raise Refused('conflict')
+            check(sys.argv[2:] == ['persistent'])
         elif action == 'install':
             result['addon'] = install(globals().get('SOURCE'), sys.argv[2:] == ['persistent'])
         else:

@@ -65,6 +65,39 @@ class Printer(unittest.TestCase):
             self.assertEqual(remove(changed), data)
         self.assertLess(add(SAVED).index(block), add(SAVED).index(b'SAVE_CONFIG'))
 
+    def install(self, source, persist, supported=True):
+        boot = self.boot
+        boot.update(clean_folders=lambda: None, keep_after_restart=lambda: self.kept.append(True),
+                    can_persist=lambda: supported, persistent=lambda: False,
+                    write_file=lambda path, data, *rest, **more: self.written.append(data))
+        boot['set_hook'] = lambda block: None
+        boot['subprocess'] = type('Run', (), {'run': staticmethod(lambda *a, **k: None), 'DEVNULL': None})
+        self.kept, self.written = [], []
+        (self.runtime / 'status.json').write_text('{"active": true}')
+        return boot['install'](source, persist)
+
+    def test_windows_line_endings_do_not_stop_the_installer(self):
+        source = (ROOT / 'installer/boot.py').read_bytes()
+        self.assertNotIn(b'\r', source)
+        for data in (source, source.replace(b'\n', b'\r\n')):
+            self.assertEqual(self.install(data, False), {'active': True})
+            self.assertEqual(self.written, [source])
+        with self.assertRaises(self.boot['Refused']) as caught:
+            self.install(b'broken', False)
+        self.assertEqual(str(caught.exception), 'failed')
+
+    def test_unknown_firmware_still_gets_the_addon(self):
+        source = (ROOT / 'installer/boot.py').read_bytes()
+        self.boot['ADVANCED'] = ()
+        self.assertEqual(self.install(source, True, supported=False), {'active': True})
+        self.assertEqual(self.kept, [])
+        with self.assertRaises(self.boot['Refused']) as caught:
+            self.install(source, True)
+        self.assertEqual((str(caught.exception), self.written), ('advanced', []))
+        self.boot['ADVANCED'] = (__file__,)
+        self.install(source, True)
+        self.assertEqual(self.kept, [True])
+
     def test_required_include_of_older_versions_is_removed(self):
         path = self.config / 'printer.cfg'
         path.write_bytes(SAVED + self.remote['LEGACY_INCLUDE'])
